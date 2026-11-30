@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#111519">
+  <meta name="description" content="匯入 EPUB，朗讀並同步播放進度。">
+  <title>聽書架</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="importmap">
+    {"imports":{
+      "piper-plus":"https://unpkg.com/piper-plus@0.9.1/src/index.js",
+      "@piper-plus/g2p":"https://cdn.jsdelivr.net/npm/@piper-plus/g2p@0.5.0/src/index.js",
+      "onnxruntime-web":"https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.min.mjs"
+    }}
+  </script>
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header class="header">
+    <div class="brand"><span class="mark" aria-hidden="true">◖◗</span> 聽書架</div>
+    <button id="settings" type="button">同步設定</button>
+  </header>
+  <main>
+    <aside class="panel library">
+      <div class="heading"><h2>我的書架</h2><button id="import" class="primary" type="button">匯入 EPUB</button></div>
+      <input id="file" type="file" accept=".epub,application/epub+zip" hidden>
+      <ul id="books"></ul>
+      <p id="libraryStatus" role="status"></p>
+    </aside>
+    <section class="panel studio" aria-label="播放器">
+      <div id="empty">
+        <h1>把書變成聲音</h1>
+        <p>從書架匯入一本含文字的 EPUB，就能開始朗讀。</p>
+      </div>
+      <div id="reader" hidden>
+        <p id="author" class="author"></p>
+        <h1 id="title"></h1>
+        <label class="chapter">章節 <select id="chapter"></select></label>
+        <div class="excerpt"><div id="position"></div><p id="excerpt"></p></div>
+        <div class="controls">
+          <button id="previous" type="button">上一段</button>
+          <button id="play" type="button" class="primary">開始朗讀</button>
+          <button id="next" type="button">下一段</button>
+        </div>
+        <div class="preferences">
+          <label>語速 <select id="rate"><option value=".8">0.8×</option><option value="1" selected>1×</option><option value="1.15">1.15×</option><option value="1.3">1.3×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>
+          <label>即時朗讀聲音 <select id="voice"><option value="">自動</option></select></label>
+        </div>
+        <section class="background">
+          <h2>鎖屏播放</h2>
+          <p>先生成一段連續音檔，按播放器的播放鍵後再鎖屏。生成時請保持網頁開啟。</p>
+          <div class="controls prepare">
+            <label>預備長度 <select id="length"><option value="5">約 5 分鐘</option><option value="15">約 15 分鐘</option><option value="30" selected>約 30 分鐘</option><option value="60">約 60 分鐘</option></select></label>
+            <button id="prepare" type="button">生成音檔</button>
+          </div>
+          <audio id="audio" controls preload="metadata" hidden></audio>
+          <p id="audioStatus" role="status"></p>
+        </section>
+        <p id="playStatus" role="status"></p>
+        <button id="syncNow" type="button">同步這本書</button>
+        <p id="syncStatus" role="status"></p>
+      </div>
+    </section>
+  </main>
+  <dialog id="dialog">
+    <form id="syncForm">
+      <h2>Google 試算表同步</h2>
+      <p>在每台裝置輸入同一組網址和同步密鑰，再匯入相同的 EPUB。</p>
+      <label>Apps Script 部署網址 <input id="endpoint" type="url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></label>
+      <label>同步密鑰 <input id="secret" type="password" autocomplete="off"></label>
+      <p id="configStatus" role="status"></p>
+      <div class="controls"><button id="closeSettings" type="button">關閉</button><button class="primary">儲存設定</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

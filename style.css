@@ -1,0 +1,54 @@
+:root {
+  color-scheme: dark;
+  font: 100%/1.55 "Segoe UI", "Noto Sans TC", sans-serif;
+  background: #111519;
+  color: #e8edf0;
+  --panel: #1b2229;
+  --line: #39464d;
+  --muted: #aab9c0;
+  --mint: #a8f2d0;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; }
+.header, main { max-width: 1160px; margin: auto; padding-inline: clamp(1rem, 4vw, 3rem); }
+.header { display: flex; align-items: center; justify-content: space-between; height: 5.25rem; }
+.brand { font-size: 1.2rem; font-weight: 750; }
+.mark { background: var(--mint); color: #10241b; padding: .25rem .45rem; border-radius: .5rem; margin-right: .35rem; }
+main { display: grid; grid-template-columns: minmax(15rem, 1fr) minmax(0, 2.35fr); gap: 1rem; padding-bottom: 2rem; align-items: start; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 1.2rem; padding: clamp(1rem, 3vw, 2rem); min-width: 0; }
+.heading, .controls, .preferences { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; }
+.heading { justify-content: space-between; }
+.studio { min-height: 24rem; }
+#empty { padding-block: clamp(2rem, 7vw, 5rem); }
+h1, h2, p { margin: 0 0 .75rem; }
+h1 { font-size: clamp(1.7rem, 5vw, 3rem); line-height: 1.15; overflow-wrap: anywhere; }
+h2 { font-size: 1.12rem; }
+.heading h2 { margin: 0; }
+p, .author, #position { color: var(--muted); overflow-wrap: anywhere; }
+button, select, input { font: inherit; color: inherit; background: #242e36; border: 1px solid var(--line); border-radius: .55rem; padding: .47rem .72rem; min-height: 2.65rem; max-width: 100%; }
+button { cursor: pointer; font-weight: 650; }
+button:hover { border-color: var(--mint); }
+button:disabled { opacity: .6; cursor: default; }
+:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
+.primary { background: var(--mint); color: #10241b; border-color: transparent; }
+#books { list-style: none; padding: 0; margin: 1rem 0 0; }
+#books li { margin-block: .45rem; }
+#books button { width: 100%; text-align: start; overflow-wrap: anywhere; }
+#books [aria-current="true"] { border-color: var(--mint); color: var(--mint); }
+.chapter { display: grid; gap: .35rem; margin-top: 1.3rem; }
+.chapter select { width: 100%; }
+.excerpt { padding: 1rem; border-radius: .65rem; background: #121a20; margin-block: 1rem; }
+#excerpt { white-space: pre-wrap; color: #e8edf0; margin: .35rem 0 0; }
+.preferences { margin-block: 1rem; }
+.preferences label { min-width: 0; }
+#voice { max-width: min(100%, 21rem); }
+.background { border-block: 1px solid var(--line); padding-block: 1rem; margin-block: 1rem; }
+.background audio { width: 100%; margin-top: 1rem; }
+[role="status"]:not(:empty) { margin-top: .65rem; }
+dialog { max-width: min(31rem, calc(100% - 2rem)); border: 1px solid var(--line); border-radius: 1rem; padding: 1.4rem; background: var(--panel); }
+dialog::backdrop { background: #080c10bb; }
+dialog label, dialog input { display: block; width: 100%; }
+dialog label { margin-top: .75rem; }
+dialog .controls { justify-content: end; margin-top: 1rem; }
+@media (max-width: 720px) { main { grid-template-columns: 1fr; } }
