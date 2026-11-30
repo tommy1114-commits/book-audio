@@ -538,6 +538,117 @@ $("syncNow").onclick = () => {
   if (!audio.paused) saveAudio(true);
   void syncBook(book, true);
 };
+
+function formatBytes(bytes) {
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+  return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+}
+
+function base64ToFile(base64, filename) {
+  const binaryString = atob(base64);
+  const len = binaryString.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binaryString.charCodeAt(i);
+  }
+  return new File([bytes.buffer], filename, { type: "application/epub+zip" });
+}
+
+async function loadDriveBooks() {
+  if (!config.endpoint || !config.secret) {
+    set("driveStatus", "請先至右上角「同步設定」輸入 Apps Script 網址與同步密鑰。");
+    return;
+  }
+  set("driveStatus", "正在讀取 Google 雲端硬碟…");
+  $("refreshDrive").disabled = true;
+  $("driveBooks").replaceChildren();
+  try {
+    const res = await fetch(config.endpoint, {
+      method: "POST",
+      body: JSON.stringify({ secret: config.secret, action: "driveBooks" }),
+    });
+    if (!res.ok) throw new Error("Apps Script 暫時無法使用。");
+    const data = await res.json().catch(() => null);
+    if (!data?.ok) throw new Error(data?.error || "無法讀取雲端書庫。");
+    const { books: driveList, folderName } = data;
+    if (!driveList || !driveList.length) {
+      set("driveStatus", `「${folderName}」資料夾目前沒有 .epub 檔案。請將檔案放入該資料夾後按重新整理。`);
+      return;
+    }
+    set("driveStatus", `在「${folderName}」找到 ${driveList.length} 本書。`);
+    const fragment = document.createDocumentFragment();
+    driveList.forEach(item => {
+      const li = document.createElement("li");
+      li.className = "drive-item";
+
+      const info = document.createElement("div");
+      info.className = "drive-item-info";
+      const name = document.createElement("span");
+      name.className = "drive-item-name";
+      name.textContent = item.name.replace(/\.epub$/i, "");
+      const size = document.createElement("span");
+      size.className = "drive-item-size";
+      size.textContent = formatBytes(item.size);
+      info.append(name, size);
+
+      const actionBtn = document.createElement("button");
+      actionBtn.type = "button";
+      const existing = books.find(b => b.title === item.name.replace(/\.epub$/i, ""));
+      actionBtn.textContent = existing ? "開啟書本" : "下載至書架";
+      if (!existing) actionBtn.className = "primary";
+
+      actionBtn.onclick = async () => {
+        if (existing) {
+          $("driveDialog").close();
+          void openBook(existing);
+          return;
+        }
+        actionBtn.disabled = true;
+        actionBtn.textContent = "下載中…";
+        set("driveStatus", `正在從 Google Drive 下載「${item.name}」…`);
+        try {
+          const downloadRes = await fetch(config.endpoint, {
+            method: "POST",
+            body: JSON.stringify({ secret: config.secret, action: "getDriveBook", fileId: item.id }),
+          });
+          if (!downloadRes.ok) throw new Error("下載失敗。");
+          const dlData = await downloadRes.json().catch(() => null);
+          if (!dlData?.ok || !dlData.content) throw new Error(dlData?.error || "無法下載檔案。");
+
+          set("driveStatus", "下載完成，正在解析書籍…");
+          const file = base64ToFile(dlData.content, dlData.name);
+          const imported = await readEpub(file);
+          await storeRequest("books", "put", imported);
+          if (!books.some(b => b.id === imported.id)) books.unshift(imported);
+          library();
+          $("driveDialog").close();
+          await openBook(imported);
+        } catch (err) {
+          set("driveStatus", "下載或解析失敗：" + err.message);
+          actionBtn.disabled = false;
+          actionBtn.textContent = "重試下載";
+        }
+      };
+
+      li.append(info, actionBtn);
+      fragment.append(li);
+    });
+    $("driveBooks").replaceChildren(fragment);
+  } catch (err) {
+    set("driveStatus", "讀取失敗：" + err.message);
+  } finally {
+    $("refreshDrive").disabled = false;
+  }
+}
+
+$("openDrive").onclick = () => {
+  set("driveStatus", "");
+  $("driveDialog").showModal();
+  void loadDriveBooks();
+};
+$("closeDrive").onclick = () => $("driveDialog").close();
+$("refreshDrive").onclick = () => void loadDriveBooks();
 document.addEventListener("visibilitychange", () => {
   if (!book) return;
   if (!audio.paused) saveAudio(true);

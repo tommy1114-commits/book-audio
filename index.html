@@ -23,7 +23,13 @@
   </header>
   <main>
     <aside class="panel library">
-      <div class="heading"><h2>我的書架</h2><button id="import" class="primary" type="button">匯入 EPUB</button></div>
+      <div class="heading">
+        <h2>我的書架</h2>
+        <div class="library-actions">
+          <button id="openDrive" type="button">雲端書庫</button>
+          <button id="import" class="primary" type="button">匯入 EPUB</button>
+        </div>
+      </div>
       <input id="file" type="file" accept=".epub,application/epub+zip" hidden>
       <ul id="books"></ul>
       <p id="libraryStatus" role="status"></p>
@@ -83,6 +89,16 @@
       <p id="configStatus" role="status"></p>
       <div class="controls"><button id="closeSettings" type="button">關閉</button><button class="primary">儲存設定</button></div>
     </form>
+  </dialog>
+  <dialog id="driveDialog">
+    <div class="heading">
+      <h2>Google 雲端書庫</h2>
+      <button id="closeDrive" type="button">關閉</button>
+    </div>
+    <p class="drive-hint">放入 Google 雲端硬碟「<strong>聽書架書籍</strong>」資料夾的 <code>.epub</code> 檔案會顯示於此：</p>
+    <div class="controls"><button id="refreshDrive" class="primary" type="button">重新整理雲端書庫</button></div>
+    <ul id="driveBooks" class="drive-list"></ul>
+    <p id="driveStatus" role="status"></p>
   </dialog>
 </body>
 </html>
