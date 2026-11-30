@@ -1,6 +1,6 @@
 import { readEpub } from "./epub.js";
 import { readLocal, storeRequest } from "./storage.js";
-import { renderTrack, trackPosition, trackTime, trackVersion } from "./audio.js";
+import { renderTrack, trackPosition, trackVersion } from "./audio.js";
 import { fetchCloudVoices, synthesizeCloudBatch } from "./cloud-voice.js";
 
 const $ = id => document.getElementById(id);
@@ -15,6 +15,8 @@ let position;
 let speaking = false;
 let speechRun = 0;
 let track;
+let tracks = new Map();
+let audioActive = false;
 let objectUrl;
 let generation;
 let syncTimer;
@@ -27,88 +29,6 @@ const newPosition = () => ({ section: 0, chunk: 0, fraction: 0, updatedAt: 0 });
 const samePlace = (a, b) => a.section === b.section && a.chunk === b.chunk && Math.abs(a.fraction - b.fraction) < .001;
 const set = (id, text) => { $(id).textContent = text; };
 const chunkText = () => book.sections[position.section].chunks[position.chunk];
-
-const CHARS_PER_PAGE = 300;
-
-function bookStats(entry) {
-  let totalChars = 0;
-  let totalChunks = 0;
-  for (const s of entry.sections) {
-    totalChunks += s.chunks.length;
-    for (const c of s.chunks) totalChars += c.length;
-  }
-  const totalPages = Math.max(1, Math.ceil(totalChars / CHARS_PER_PAGE));
-  return { totalChars, totalChunks, totalPages };
-}
-
-function positionProgress(entry, pos) {
-  if (!entry || !pos) return { percent: "0.0%", page: 1, totalPages: 1 };
-  const stats = entry._stats || (entry._stats = bookStats(entry));
-  let chars = 0;
-  for (let sIndex = 0; sIndex < entry.sections.length; sIndex++) {
-    const s = entry.sections[sIndex];
-    if (sIndex < pos.section) {
-      for (const c of s.chunks) chars += c.length;
-    } else if (sIndex === pos.section) {
-      const maxC = Math.min(pos.chunk, s.chunks.length);
-      for (let cIndex = 0; cIndex < maxC; cIndex++) {
-        chars += s.chunks[cIndex].length;
-      }
-      if (s.chunks[pos.chunk]) {
-        chars += Math.floor(s.chunks[pos.chunk].length * (pos.fraction || 0));
-      }
-      break;
-    }
-  }
-  const percentNum = stats.totalChars ? Math.min(100, Math.max(0, (chars / stats.totalChars) * 100)) : 0;
-  const page = Math.min(stats.totalPages, Math.max(1, Math.floor(chars / CHARS_PER_PAGE) + 1));
-  return {
-    percent: percentNum.toFixed(1) + "%",
-    page,
-    totalPages: stats.totalPages,
-    chars,
-    totalChars: stats.totalChars,
-  };
-}
-
-function updatePrepareTarget() {
-  if (!book || !position) {
-    set("prepareTarget", "");
-    return;
-  }
-  const section = book.sections[position.section];
-  const progress = positionProgress(book, position);
-  const title = section?.title ? `「${section.title}」` : "";
-  set("prepareTarget", `📍 預計生成起點：第 ${position.section + 1} 章${title} 第 ${position.chunk + 1} 段（全書 ${progress.percent} · 約第 ${progress.page}/${progress.totalPages} 頁）`);
-}
-
-function updateTrackRange(prepared) {
-  const el = $("trackRange");
-  if (!prepared || !prepared.cues || !prepared.cues.length) {
-    el.hidden = true;
-    el.textContent = "";
-    return;
-  }
-  const first = prepared.cues[0];
-  const last = prepared.cues[prepared.cues.length - 1];
-  const startSec = book.sections[first.section];
-  const endSec = book.sections[last.section];
-  const startProg = positionProgress(book, { section: first.section, chunk: first.chunk, fraction: 0 });
-  const endProg = positionProgress(book, { section: last.section, chunk: last.chunk, fraction: 0.99 });
-  const totalSeconds = Math.round(last.seconds + last.duration);
-  const mins = Math.floor(totalSeconds / 60);
-  const secs = totalSeconds % 60;
-  const durStr = (mins > 0 ? `${mins} 分 ` : "") + `${secs} 秒`;
-
-  const startTitle = startSec?.title ? `「${startSec.title}」` : "";
-  const endTitle = endSec?.title ? `「${endSec.title}」` : "";
-  const rangeDesc = (first.section === last.section)
-    ? `第 ${first.section + 1} 章${startTitle} 第 ${first.chunk + 1}～${last.chunk + 1} 段`
-    : `第 ${first.section + 1} 章${startTitle} 第 ${first.chunk + 1} 段 ～ 第 ${last.section + 1} 章${endTitle} 第 ${last.chunk + 1} 段`;
-
-  el.textContent = `🎧 本段音檔範圍：${rangeDesc}（全書 ${startProg.percent} ～ ${endProg.percent} · 約第 ${startProg.page}～${endProg.page} 頁，時長 ${durStr}）`;
-  el.hidden = false;
-}
 
 function library() {
   const entries = books.map(entry => {
@@ -148,10 +68,8 @@ function display() {
     highlightedText?.removeAttribute("aria-current");
     current.setAttribute("aria-current", "true");
     highlightedText = current;
-    const progress = positionProgress(book, position);
-    set("position", `全書 ${progress.percent} · 約第 ${progress.page}/${progress.totalPages} 頁（第 ${position.section + 1} 章 · 第 ${position.chunk + 1}/${section.chunks.length} 段）`);
+    set("position", "第 " + (position.chunk + 1) + " 段，共 " + section.chunks.length + " 段");
   }
-  updatePrepareTarget();
   set("play", speaking ? "暫停朗讀" : "開始朗讀");
   $("previous").disabled = !position.section && !position.chunk;
   $("next").disabled = !neighbor(1);
@@ -221,7 +139,6 @@ function syncBook(entry, manual = false) {
         localStorage.setItem("positions", JSON.stringify(positions));
         if (book?.id === entry.id) {
           position = remote;
-          seekTrack();
           display();
         }
       }
@@ -246,7 +163,7 @@ function speak() {
     set("playStatus", "這個瀏覽器沒有即時朗讀功能。你可以使用鎖屏播放來生成音檔。");
     return;
   }
-  audio.pause();
+  pauseAudio();
   speaking = true;
   set("playStatus", "");
   display();
@@ -291,50 +208,67 @@ function populateVoices() {
   if (voices.some(voice => voice.voiceURI === selected)) $("voice").value = selected;
 }
 
-function releaseTrack() {
+function pauseAudio() {
+  if (audioActive && !audio.paused) saveAudio(true);
+  audioActive = false;
   audio.pause();
+}
+
+function releaseTrack() {
+  pauseAudio();
   track = undefined;
   audio.removeAttribute("src");
-  audio.hidden = true;
-  updateTrackRange(null);
+  audio.load();
+  $("savedAudio").hidden = true;
   if (objectUrl) URL.revokeObjectURL(objectUrl);
   objectUrl = undefined;
 }
 
-function seekTrack() {
-  if (!track) return;
-  const time = trackTime(track, position);
-  if (time === null) {
-    releaseTrack();
-    set("audioStatus", "目前位置在已生成的音檔範圍之外。");
-  } else {
-    audio.currentTime = time;
-    lastSavedSecond = time;
-  }
+function describeTrack(prepared) {
+  const first = prepared.cues[0];
+  const last = prepared.cues.at(-1);
+  const location = cue => book.sections[cue.section].title + "第 " + (cue.chunk + 1) + " 段";
+  const range = first === last ? location(first) : location(first) + " ～ " + location(last);
+  const seconds = Math.round(last.seconds + last.duration);
+  const duration = Math.floor(seconds / 60) + " 分 " + (seconds % 60) + " 秒";
+  const voice = prepared.voice ? "Google · " + prepared.voice : "裝置語音";
+  return range + " · " + duration + " · " + voice;
 }
 
 function attachTrack(prepared) {
   releaseTrack();
   track = prepared;
+  lastSavedSecond = 0;
   objectUrl = URL.createObjectURL(track.blob);
   audio.src = objectUrl;
-  audio.hidden = false;
   audio.defaultPlaybackRate = Number($("rate").value);
   audio.playbackRate = Number($("rate").value);
-  seekTrack();
-  updateTrackRange(prepared);
-  if (track) set("audioStatus", (track.voice ? track.voice + " 音檔" : "音檔") + "已就緒。請按播放鍵，再鎖定手機。");
+  $("savedTracks").value = track.id;
+  set("trackDetails", describeTrack(track));
+  $("savedAudio").hidden = false;
 }
+
+function showTracks() {
+  const available = [...tracks.values()].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  $("savedTracks").replaceChildren(...available.map(prepared => {
+    const date = prepared.createdAt ? new Date(prepared.createdAt).toLocaleString("zh-TW") + " · " : "";
+    return new Option(date + describeTrack(prepared), prepared.id);
+  }));
+  if (track) $("savedTracks").value = track.id;
+  else if (available.length) attachTrack(available[0]);
+}
+
+$("savedTracks").onchange = () => attachTrack(tracks.get($("savedTracks").value));
 
 async function openBook(entry) {
   if (book?.id === entry.id) return;
   if (book) {
-    saveAudio(true);
     stopSpeech();
     void syncBook(book);
   }
   generation?.abort();
   releaseTrack();
+  tracks = new Map();
   book = entry;
   position = validPosition(entry, positions[entry.id]) ? positions[entry.id] : newPosition();
   localStorage.setItem("selected", entry.id);
@@ -345,32 +279,35 @@ async function openBook(entry) {
   clearCloudVoices();
   for (const id of ["playStatus", "syncStatus", "audioStatus"]) set(id, "");
   $("chapter").replaceChildren(...entry.sections.map((section, index) => new Option(section.title, index)));
-  updateTrackRange(null);
   display();
-  updatePrepareTarget();
   library();
-  await syncBook(entry);
+  void syncBook(entry);
   try {
-    const cached = await storeRequest("audio", "get", entry.id);
-    if (book === entry && !generation && !track && !speaking && cached?.version === trackVersion() &&
-        trackTime(cached, position) !== null) attachTrack(cached);
-  } catch { /* Local progress remains usable if the audio cache is unavailable. */ }
+    const [legacy, cached] = await Promise.all([
+      storeRequest("audio", "get", entry.id),
+      storeRequest("audio", "getBookAudio", entry.id),
+    ]);
+    if (book !== entry) return;
+    for (const prepared of [legacy, ...cached]) {
+      if (prepared?.version === trackVersion() && !tracks.has(prepared.id)) tracks.set(prepared.id, prepared);
+    }
+    showTracks();
+  } catch {
+    if (book === entry && !track && !generation) set("audioStatus", "無法讀取已儲存的音檔。");
+  }
 }
 
 function jump(next, start = false) {
   if (!next) return;
   const resume = speaking;
-  const resumeAudio = !audio.paused;
   stopSpeech();
-  audio.pause();
+  pauseAudio();
   remember(next, true);
-  seekTrack();
-  if (resume || (start && !track)) speak();
-  else if ((resumeAudio || start) && track) void audio.play().catch(() => set("audioStatus", "請按音檔播放器的播放鍵。"));
+  if (resume || start) speak();
 }
 
 function saveAudio(force = false) {
-  if (!track || audio.ended) return;
+  if (!track || !audioActive || audio.ended) return;
   if (!force && Math.abs(audio.currentTime - lastSavedSecond) < 3) return;
   lastSavedSecond = audio.currentTime;
   remember(trackPosition(track, audio.currentTime), force);
@@ -457,7 +394,7 @@ $("prepare").onclick = async () => {
   const entry = book;
   const voice = cloudVoices.find(voice => voice.name === $("audioVoice").value);
   const credentials = config;
-  audio.pause();
+  pauseAudio();
   stopSpeech();
   const controller = new AbortController();
   generation = controller;
@@ -470,8 +407,16 @@ $("prepare").onclick = async () => {
       batch: (texts, signal) => synthesizeCloudBatch(credentials, voice, texts, signal),
     } : undefined);
     controller.signal.throwIfAborted();
-    if (entry === book && trackTime(prepared, position) !== null) attachTrack(prepared);
-    else if (entry === book) set("audioStatus", "音檔已儲存，請回到生成時選擇的段落播放。");
+    prepared.bookId = entry.id;
+    prepared.id = crypto.randomUUID();
+    prepared.createdAt = Date.now();
+    if (entry === book) {
+      tracks.set(prepared.id, prepared);
+      const keepPlaying = !audio.paused;
+      showTracks();
+      if (!keepPlaying && track !== prepared) attachTrack(prepared);
+      set("audioStatus", "音檔已就緒，可以從已生成的音檔清單播放。");
+    }
     await storeRequest("audio", "put", prepared).catch(() => {
       if (entry === book) set("audioStatus", "音檔可在這次工作階段播放。瀏覽器空間不足，無法保留快取。");
     });
@@ -484,7 +429,9 @@ $("prepare").onclick = async () => {
 };
 
 audio.onplay = () => {
+  audioActive = true;
   stopSpeech();
+  saveAudio(true);
   if (navigator.audioSession) {
     try { navigator.audioSession.type = "playback"; } catch { /* Browser default is still usable. */ }
   }
@@ -493,13 +440,16 @@ audio.onplay = () => {
   }
 };
 audio.ontimeupdate = () => { if (!audio.paused) saveAudio(); };
-audio.onpause = () => { if (track && !audio.ended && !speaking) saveAudio(true); };
-audio.onseeking = () => { if (track && !speaking) saveAudio(); };
+audio.onpause = () => {
+  if (!audio.paused) return;
+  saveAudio(true);
+  audioActive = false;
+};
+audio.onseeking = () => { if (!audio.paused) saveAudio(true); };
 audio.onended = () => {
   if (!track) return;
   if (track.next.section < book.sections.length) {
     const next = track.next;
-    releaseTrack();
     remember(next, true);
     set("audioStatus", "這段音檔已播完。解鎖後可生成下一段。");
   } else {
@@ -538,117 +488,6 @@ $("syncNow").onclick = () => {
   if (!audio.paused) saveAudio(true);
   void syncBook(book, true);
 };
-
-function formatBytes(bytes) {
-  if (bytes < 1024) return bytes + " B";
-  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
-  return (bytes / (1024 * 1024)).toFixed(1) + " MB";
-}
-
-function base64ToFile(base64, filename) {
-  const binaryString = atob(base64);
-  const len = binaryString.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i++) {
-    bytes[i] = binaryString.charCodeAt(i);
-  }
-  return new File([bytes.buffer], filename, { type: "application/epub+zip" });
-}
-
-async function loadDriveBooks() {
-  if (!config.endpoint || !config.secret) {
-    set("driveStatus", "請先至右上角「同步設定」輸入 Apps Script 網址與同步密鑰。");
-    return;
-  }
-  set("driveStatus", "正在讀取 Google 雲端硬碟…");
-  $("refreshDrive").disabled = true;
-  $("driveBooks").replaceChildren();
-  try {
-    const res = await fetch(config.endpoint, {
-      method: "POST",
-      body: JSON.stringify({ secret: config.secret, action: "driveBooks" }),
-    });
-    if (!res.ok) throw new Error("Apps Script 暫時無法使用。");
-    const data = await res.json().catch(() => null);
-    if (!data?.ok) throw new Error(data?.error || "無法讀取雲端書庫。");
-    const { books: driveList, folderName } = data;
-    if (!driveList || !driveList.length) {
-      set("driveStatus", `「${folderName}」資料夾目前沒有 .epub 檔案。請將檔案放入該資料夾後按重新整理。`);
-      return;
-    }
-    set("driveStatus", `在「${folderName}」找到 ${driveList.length} 本書。`);
-    const fragment = document.createDocumentFragment();
-    driveList.forEach(item => {
-      const li = document.createElement("li");
-      li.className = "drive-item";
-
-      const info = document.createElement("div");
-      info.className = "drive-item-info";
-      const name = document.createElement("span");
-      name.className = "drive-item-name";
-      name.textContent = item.name.replace(/\.epub$/i, "");
-      const size = document.createElement("span");
-      size.className = "drive-item-size";
-      size.textContent = formatBytes(item.size);
-      info.append(name, size);
-
-      const actionBtn = document.createElement("button");
-      actionBtn.type = "button";
-      const existing = books.find(b => b.title === item.name.replace(/\.epub$/i, ""));
-      actionBtn.textContent = existing ? "開啟書本" : "下載至書架";
-      if (!existing) actionBtn.className = "primary";
-
-      actionBtn.onclick = async () => {
-        if (existing) {
-          $("driveDialog").close();
-          void openBook(existing);
-          return;
-        }
-        actionBtn.disabled = true;
-        actionBtn.textContent = "下載中…";
-        set("driveStatus", `正在從 Google Drive 下載「${item.name}」…`);
-        try {
-          const downloadRes = await fetch(config.endpoint, {
-            method: "POST",
-            body: JSON.stringify({ secret: config.secret, action: "getDriveBook", fileId: item.id }),
-          });
-          if (!downloadRes.ok) throw new Error("下載失敗。");
-          const dlData = await downloadRes.json().catch(() => null);
-          if (!dlData?.ok || !dlData.content) throw new Error(dlData?.error || "無法下載檔案。");
-
-          set("driveStatus", "下載完成，正在解析書籍…");
-          const file = base64ToFile(dlData.content, dlData.name);
-          const imported = await readEpub(file);
-          await storeRequest("books", "put", imported);
-          if (!books.some(b => b.id === imported.id)) books.unshift(imported);
-          library();
-          $("driveDialog").close();
-          await openBook(imported);
-        } catch (err) {
-          set("driveStatus", "下載或解析失敗：" + err.message);
-          actionBtn.disabled = false;
-          actionBtn.textContent = "重試下載";
-        }
-      };
-
-      li.append(info, actionBtn);
-      fragment.append(li);
-    });
-    $("driveBooks").replaceChildren(fragment);
-  } catch (err) {
-    set("driveStatus", "讀取失敗：" + err.message);
-  } finally {
-    $("refreshDrive").disabled = false;
-  }
-}
-
-$("openDrive").onclick = () => {
-  set("driveStatus", "");
-  $("driveDialog").showModal();
-  void loadDriveBooks();
-};
-$("closeDrive").onclick = () => $("driveDialog").close();
-$("refreshDrive").onclick = () => void loadDriveBooks();
 document.addEventListener("visibilitychange", () => {
   if (!book) return;
   if (!audio.paused) saveAudio(true);

@@ -38,7 +38,6 @@ function doPost(event) {
       return answer({ ok: false, error: "同步密鑰錯誤，或同步服務尚未設定。" });
     }
     if (request.action === "voices" || request.action === "synthesize") return handleCloudVoice(request, properties);
-    if (request.action === "driveBooks" || request.action === "getDriveBook") return handleDrive(request, properties);
     if (!spreadsheetId) return answer({ ok: false, error: "同步服務尚未設定。" });
     if (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id) || (position && !valid(position))) {
       return answer({ ok: false, error: "進度格式或裝置時間有誤。" });
@@ -158,69 +157,4 @@ function handleCloudVoice(request, properties) {
       error.message : "無法呼叫 Google 語音。請執行 authorizeCloudVoice 並重新部署。";
     return answer({ ok: false, error: message });
   }
-}
-
-const FOLDER_NAME = "聽書架書籍";
-
-function getOrCreateBooksFolder(properties) {
-  let folderId = properties.getProperty("BOOKS_FOLDER_ID");
-  if (folderId) {
-    try {
-      return DriveApp.getFolderById(folderId);
-    } catch { /* If folder ID is invalid, recreate below */ }
-  }
-  const folders = DriveApp.getFoldersByName(FOLDER_NAME);
-  if (folders.hasNext()) {
-    const folder = folders.next();
-    properties.setProperty("BOOKS_FOLDER_ID", folder.getId());
-    return folder;
-  }
-  const folder = DriveApp.createFolder(FOLDER_NAME);
-  properties.setProperty("BOOKS_FOLDER_ID", folder.getId());
-  return folder;
-}
-
-function handleDrive(request, properties) {
-  const { action, fileId } = request;
-  try {
-    const folder = getOrCreateBooksFolder(properties);
-    if (action === "driveBooks") {
-      const files = folder.getFiles();
-      const books = [];
-      while (files.hasNext()) {
-        const file = files.next();
-        const name = file.getName();
-        if (/\.epub$/i.test(name) && !file.isTrashed()) {
-          books.push({
-            id: file.getId(),
-            name,
-            size: file.getSize(),
-            updated: file.getLastUpdated().getTime(),
-          });
-        }
-      }
-      return answer({ ok: true, folderName: folder.getName(), folderId: folder.getId(), books });
-    }
-    if (action === "getDriveBook") {
-      if (typeof fileId !== "string" || !fileId.trim()) {
-        return answer({ ok: false, error: "缺少檔案 ID。" });
-      }
-      const file = DriveApp.getFileById(fileId);
-      if (file.getSize() > 35 * 1024 * 1024) {
-        return answer({ ok: false, error: "這本 EPUB 超過 35 MB，請使用本機直接匯入。" });
-      }
-      const bytes = file.getBlob().getBytes();
-      const base64 = Utilities.base64Encode(bytes);
-      return answer({ ok: true, name: file.getName(), content: base64 });
-    }
-    return answer({ ok: false, error: "未知的雲端硬碟指令。" });
-  } catch (error) {
-    return answer({ ok: false, error: "無法存取 Google 雲端硬碟：" + error.message });
-  }
-}
-
-function authorizeDrive() {
-  const properties = PropertiesService.getScriptProperties();
-  const folder = getOrCreateBooksFolder(properties);
-  console.log("Google 雲端硬碟已連線。書庫資料夾名稱：" + folder.getName() + "，資料夾 ID：" + folder.getId());
 }

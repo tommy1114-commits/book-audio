@@ -1,8 +1,11 @@
 const database = new Promise((resolve, reject) => {
-  const request = indexedDB.open("listening-shelf", 1);
-  request.onupgradeneeded = () => {
-    request.result.createObjectStore("books", { keyPath: "id" });
-    request.result.createObjectStore("audio", { keyPath: "id" });
+  const request = indexedDB.open("listening-shelf", 2);
+  request.onupgradeneeded = event => {
+    if (event.oldVersion < 1) {
+      request.result.createObjectStore("books", { keyPath: "id" });
+      request.result.createObjectStore("audio", { keyPath: "id" });
+    }
+    request.transaction.objectStore("audio").createIndex("bookId", "bookId");
   };
   request.onsuccess = () => resolve(request.result);
   request.onerror = () => reject(request.error);
@@ -13,7 +16,10 @@ export async function storeRequest(store, method, ...args) {
   const writing = method === "put";
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(store, writing ? "readwrite" : "readonly");
-    const request = transaction.objectStore(store)[method](...args);
+    const records = transaction.objectStore(store);
+    const request = method === "getBookAudio"
+      ? records.index("bookId").getAll(...args)
+      : records[method](...args);
     transaction.oncomplete = () => resolve(request.result);
     transaction.onabort = () => reject(transaction.error || new Error("瀏覽器儲存操作中斷。"));
   });

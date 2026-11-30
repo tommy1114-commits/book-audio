@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" content="#111519">
+  <meta name="theme-color" content="#f5f7f4">
   <meta name="description" content="匯入 EPUB，朗讀並同步播放進度。">
   <title>聽書架</title>
   <link rel="stylesheet" href="./style.css">
@@ -23,13 +23,7 @@
   </header>
   <main>
     <aside class="panel library">
-      <div class="heading">
-        <h2>我的書架</h2>
-        <div class="library-actions">
-          <button id="openDrive" type="button">雲端書庫</button>
-          <button id="import" class="primary" type="button">匯入 EPUB</button>
-        </div>
-      </div>
+      <div class="heading"><h2>我的書架</h2><button id="import" class="primary" type="button">匯入 EPUB</button></div>
       <input id="file" type="file" accept=".epub,application/epub+zip" hidden>
       <ul id="books"></ul>
       <p id="libraryStatus" role="status"></p>
@@ -41,6 +35,12 @@
       </div>
       <div id="reader" hidden>
         <p id="author" class="author"></p>
+        <div id="savedAudio" class="saved-audio" hidden>
+          <label for="savedTracks">已生成的音檔</label>
+          <select id="savedTracks"></select>
+          <p id="trackDetails"></p>
+          <audio id="audio" controls preload="metadata"></audio>
+        </div>
         <h1 id="title"></h1>
         <label class="chapter">章節 <select id="chapter"></select></label>
         <div class="excerpt">
@@ -69,9 +69,6 @@
             <label>預備長度 <select id="length"><option value="1">約 1 分鐘</option><option value="5">約 5 分鐘</option><option value="15">約 15 分鐘</option><option value="30" selected>約 30 分鐘</option><option value="60">約 60 分鐘</option></select></label>
             <button id="prepare" type="button">生成音檔</button>
           </div>
-          <p id="prepareTarget" class="prepare-target"></p>
-          <p id="trackRange" class="track-range" hidden></p>
-          <audio id="audio" controls preload="metadata" hidden></audio>
           <p id="audioStatus" role="status"></p>
         </section>
         <p id="playStatus" role="status"></p>
@@ -89,16 +86,6 @@
       <p id="configStatus" role="status"></p>
       <div class="controls"><button id="closeSettings" type="button">關閉</button><button class="primary">儲存設定</button></div>
     </form>
-  </dialog>
-  <dialog id="driveDialog">
-    <div class="heading">
-      <h2>Google 雲端書庫</h2>
-      <button id="closeDrive" type="button">關閉</button>
-    </div>
-    <p class="drive-hint">放入 Google 雲端硬碟「<strong>聽書架書籍</strong>」資料夾的 <code>.epub</code> 檔案會顯示於此：</p>
-    <div class="controls"><button id="refreshDrive" class="primary" type="button">重新整理雲端書庫</button></div>
-    <ul id="driveBooks" class="drive-list"></ul>
-    <p id="driveStatus" role="status"></p>
   </dialog>
 </body>
 </html>
