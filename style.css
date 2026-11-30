@@ -39,10 +39,14 @@ button:disabled { opacity: .6; cursor: default; }
 .chapter { display: grid; gap: .35rem; margin-top: 1.3rem; }
 .chapter select { width: 100%; }
 .excerpt { padding: 1rem; border-radius: .65rem; background: #121a20; margin-block: 1rem; }
-#excerpt { white-space: pre-wrap; color: #e8edf0; margin: .35rem 0 0; }
+.reading-hint { margin: .45rem 0; }
+#chapterText { max-height: 48vh; max-height: 48svh; overflow-y: auto; overscroll-behavior: contain; padding: .2rem; border-radius: .55rem; }
+#chapterText button { display: block; width: 100%; padding: .65rem .8rem; text-align: start; font-weight: 400; background: transparent; border-color: transparent; overflow-wrap: anywhere; }
+#chapterText button:hover { background: #24303a; }
+#chapterText [aria-current="true"] { background: #273c37; border-color: #5f9683; }
 .preferences { margin-block: 1rem; }
 .preferences label { min-width: 0; }
-#voice { max-width: min(100%, 21rem); }
+#voice, #audioVoice { max-width: min(100%, 21rem); }
 .background { border-block: 1px solid var(--line); padding-block: 1rem; margin-block: 1rem; }
 .background audio { width: 100%; margin-top: 1rem; }
 [role="status"]:not(:empty) { margin-top: .65rem; }

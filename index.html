@@ -37,7 +37,11 @@
         <p id="author" class="author"></p>
         <h1 id="title"></h1>
         <label class="chapter">章節 <select id="chapter"></select></label>
-        <div class="excerpt"><div id="position"></div><p id="excerpt"></p></div>
+        <div class="excerpt">
+          <div class="heading"><div id="position"></div><button id="findPosition" type="button">目前位置</button></div>
+          <p class="reading-hint">點選內文，就從那一段開始聽。</p>
+          <div id="chapterText" aria-label="章節內文" role="region" tabindex="0"></div>
+        </div>
         <div class="controls">
           <button id="previous" type="button">上一段</button>
           <button id="play" type="button" class="primary">開始朗讀</button>
@@ -50,8 +54,13 @@
         <section class="background">
           <h2>鎖屏播放</h2>
           <p>先生成一段連續音檔，按播放器的播放鍵後再鎖屏。生成時請保持網頁開啟。</p>
+          <div class="preferences">
+            <label>音檔語音 <select id="audioVoice"><option value="">裝置語音</option></select></label>
+            <button id="loadCloudVoices" type="button">載入 Google 聲音</button>
+          </div>
+          <p id="cloudStatus" role="status"></p>
           <div class="controls prepare">
-            <label>預備長度 <select id="length"><option value="5">約 5 分鐘</option><option value="15">約 15 分鐘</option><option value="30" selected>約 30 分鐘</option><option value="60">約 60 分鐘</option></select></label>
+            <label>預備長度 <select id="length"><option value="1">約 1 分鐘</option><option value="5">約 5 分鐘</option><option value="15">約 15 分鐘</option><option value="30" selected>約 30 分鐘</option><option value="60">約 60 分鐘</option></select></label>
             <button id="prepare" type="button">生成音檔</button>
           </div>
           <audio id="audio" controls preload="metadata" hidden></audio>

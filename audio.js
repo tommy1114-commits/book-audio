@@ -60,8 +60,31 @@ function audioBlob(parts, sampleRate, sampleCount) {
   return new Blob([header.buffer, ...parts], { type: "audio/wav" });
 }
 
-export async function renderTrack(book, start, minutes, signal, status) {
-  const tts = await getEngine(status);
+function readPcm(wav) {
+  const view = new DataView(wav);
+  if (wav.byteLength < 44 || view.getUint32(0) !== 0x52494646 || view.getUint32(8) !== 0x57415645) {
+    throw new Error("語音服務傳回的檔案不是 WAV。");
+  }
+  let rate;
+  for (let offset = 12; offset + 8 <= wav.byteLength;) {
+    const type = view.getUint32(offset);
+    const size = view.getUint32(offset + 4, true);
+    const data = offset + 8;
+    if (data + size > wav.byteLength) break;
+    if (type === 0x666d7420 && size >= 16) {
+      if (view.getUint16(data, true) !== 1 || view.getUint16(data + 2, true) !== 1 ||
+          view.getUint16(data + 14, true) !== 16) break;
+      rate = view.getUint32(data + 4, true);
+    } else if (type === 0x64617461 && rate && size > 0 && size % 2 === 0) {
+      return { rate, pcm: new Uint8Array(wav, data, size) };
+    }
+    offset = data + size + (size % 2);
+  }
+  throw new Error("語音服務傳回了無法使用的音訊。");
+}
+
+export async function renderTrack(book, start, minutes, signal, status, voice) {
+  const tts = voice ? null : await getEngine(status);
   const language = book.language.split("-")[0];
   const options = SUPPORTED_LANGUAGES.has(language) ? { language } : {};
   let section = start.section;
@@ -73,27 +96,34 @@ export async function renderTrack(book, start, minutes, signal, status) {
   let seconds = 0;
   while (section < book.sections.length && seconds < Math.min(MAX_SECONDS, minutes * 60)) {
     signal.throwIfAborted();
-    const text = book.sections[section].chunks[chunk];
-    const result = await tts.synthesize(text, options);
-    signal.throwIfAborted();
-    const wav = result.toWav();
-    const rate = new DataView(wav).getUint32(24, true);
-    const count = (wav.byteLength - 44) / 2;
-    sampleRate ??= rate;
-    if (sampleRate !== rate || count <= 0) throw new Error("聲音模型傳回了無法使用的音訊。");
-    const duration = count / rate + .16;
-    cues.push({ section, chunk, seconds, duration });
-    const gap = Math.round(rate * .16);
-    parts.push(new Uint8Array(wav, 44), new Uint8Array(gap * 2));
-    sampleCount += count + gap;
-    seconds = sampleCount / rate;
-    status("已生成 " + Math.floor(seconds / 60) + " 分 " + Math.floor(seconds % 60) + " 秒音訊");
-    chunk++;
-    if (chunk === book.sections[section].chunks.length) {
-      section++;
-      chunk = 0;
+    const batch = [];
+    const batchSize = voice ? 4 : 1;
+    while (batch.length < batchSize && section < book.sections.length) {
+      const chunks = book.sections[section].chunks;
+      batch.push({ section, chunk, text: chunks[chunk] });
+      chunk++;
+      if (chunk === chunks.length) {
+        section++;
+        chunk = 0;
+      }
     }
+    if (voice && !seconds) status("正在用 Google 聲音生成音檔…");
+    const wavs = voice ? await voice.batch(batch.map(cue => cue.text), signal)
+      : [(await tts.synthesize(batch[0].text, options)).toWav()];
+    signal.throwIfAborted();
+    wavs.forEach((wav, index) => {
+      const { rate, pcm } = readPcm(wav);
+      sampleRate ??= rate;
+      if (sampleRate !== rate) throw new Error("語音服務傳回了不同取樣率的音訊。");
+      const gap = Math.round(rate * .16);
+      const count = pcm.byteLength / 2 + gap;
+      cues.push({ section: batch[index].section, chunk: batch[index].chunk, seconds, duration: count / rate });
+      parts.push(pcm, new Uint8Array(gap * 2));
+      sampleCount += count;
+      seconds = sampleCount / rate;
+    });
+    status("已生成 " + Math.floor(seconds / 60) + " 分 " + Math.floor(seconds % 60) + " 秒音訊");
     await new Promise(resolve => setTimeout(resolve, 0));
   }
-  return { id: book.id, version: MODEL_VERSION, cues, blob: audioBlob(parts, sampleRate, sampleCount), next: { section, chunk, fraction: 0 } };
+  return { id: book.id, version: MODEL_VERSION, voice: voice?.name, cues, blob: audioBlob(parts, sampleRate, sampleCount), next: { section, chunk, fraction: 0 } };
 }

@@ -1,6 +1,7 @@
 import { readEpub } from "./epub.js";
 import { readLocal, storeRequest } from "./storage.js";
 import { renderTrack, trackPosition, trackTime, trackVersion } from "./audio.js";
+import { fetchCloudVoices, synthesizeCloudBatch } from "./cloud-voice.js";
 
 const $ = id => document.getElementById(id);
 const audio = $("audio");
@@ -18,6 +19,9 @@ let objectUrl;
 let generation;
 let syncTimer;
 let lastSavedSecond = 0;
+let shownSection;
+let highlightedText;
+let cloudVoices = [];
 
 const newPosition = () => ({ section: 0, chunk: 0, fraction: 0, updatedAt: 0 });
 const samePlace = (a, b) => a.section === b.section && a.chunk === b.chunk && Math.abs(a.fraction - b.fraction) < .001;
@@ -40,8 +44,30 @@ function library() {
 
 function display() {
   $("chapter").value = position.section;
-  set("position", "第 " + (position.chunk + 1) + " 段，共 " + book.sections[position.section].chunks.length + " 段");
-  set("excerpt", chunkText());
+  const section = book.sections[position.section];
+  const text = $("chapterText");
+  if (shownSection !== section) {
+    const content = document.createDocumentFragment();
+    section.chunks.forEach((chunk, index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = chunk;
+      button.onclick = () => jump({ section: position.section, chunk: index, fraction: 0 }, true);
+      content.append(button);
+    });
+    text.replaceChildren(content);
+    text.scrollTop = 0;
+    shownSection = section;
+    highlightedText = undefined;
+    if (position.chunk) text.scrollTop = text.children[position.chunk].offsetTop - text.offsetTop;
+  }
+  const current = text.children[position.chunk];
+  if (highlightedText !== current) {
+    highlightedText?.removeAttribute("aria-current");
+    current.setAttribute("aria-current", "true");
+    highlightedText = current;
+    set("position", "第 " + (position.chunk + 1) + " 段，共 " + section.chunks.length + " 段");
+  }
   set("play", speaking ? "暫停朗讀" : "開始朗讀");
   $("previous").disabled = !position.section && !position.chunk;
   $("next").disabled = !neighbor(1);
@@ -211,7 +237,7 @@ function attachTrack(prepared) {
   audio.defaultPlaybackRate = Number($("rate").value);
   audio.playbackRate = Number($("rate").value);
   seekTrack();
-  if (track) set("audioStatus", "音檔已就緒。請按播放，再鎖定手機。");
+  if (track) set("audioStatus", (track.voice ? track.voice + " 音檔" : "音檔") + "已就緒。請按播放，再鎖定手機。");
 }
 
 async function openBook(entry) {
@@ -230,6 +256,7 @@ async function openBook(entry) {
   $("reader").hidden = false;
   set("title", entry.title);
   set("author", entry.author);
+  clearCloudVoices();
   for (const id of ["playStatus", "syncStatus", "audioStatus"]) set(id, "");
   $("chapter").replaceChildren(...entry.sections.map((section, index) => new Option(section.title, index)));
   display();
@@ -242,7 +269,7 @@ async function openBook(entry) {
   } catch { /* Local progress remains usable if the audio cache is unavailable. */ }
 }
 
-function jump(next) {
+function jump(next, start = false) {
   if (!next) return;
   const resume = speaking;
   const resumeAudio = !audio.paused;
@@ -250,8 +277,8 @@ function jump(next) {
   audio.pause();
   remember(next, true);
   seekTrack();
-  if (resume) speak();
-  else if (resumeAudio && track) void audio.play().catch(() => set("audioStatus", "請按音檔播放器的播放鍵。"));
+  if (resume || (start && !track)) speak();
+  else if ((resumeAudio || start) && track) void audio.play().catch(() => set("audioStatus", "請按音檔播放器的播放鍵。"));
 }
 
 function saveAudio(force = false) {
@@ -281,6 +308,10 @@ $("file").onchange = async () => {
   }
 };
 $("chapter").onchange = () => jump({ section: Number($("chapter").value), chunk: 0, fraction: 0 });
+$("findPosition").onclick = () => {
+  highlightedText?.scrollIntoView({ block: "nearest" });
+  highlightedText?.focus({ preventScroll: true });
+};
 $("previous").onclick = () => jump(neighbor(-1));
 $("next").onclick = () => jump(neighbor(1));
 $("play").onclick = () => {
@@ -295,6 +326,40 @@ $("rate").onchange = () => {
   if (speaking) { stopSpeech(); speak(); }
 };
 $("voice").onchange = () => { if (speaking) { stopSpeech(); speak(); } };
+function clearCloudVoices() {
+  cloudVoices = [];
+  $("audioVoice").replaceChildren(new Option("裝置語音", ""));
+  set("cloudStatus", "");
+}
+
+$("loadCloudVoices").onclick = async () => {
+  if (!config.endpoint) {
+    set("cloudStatus", "先在同步設定輸入已啟用 Google 語音的 Apps Script 網址與密鑰。");
+    return;
+  }
+  const credentials = config;
+  const entry = book;
+  $("loadCloudVoices").disabled = true;
+  set("cloudStatus", "正在載入 Google 聲音…");
+  try {
+    const available = await fetchCloudVoices(credentials, entry.language);
+    if (config !== credentials || book !== entry) return;
+    const selected = $("audioVoice").value || readLocal("cloudVoice:" + entry.language, "");
+    cloudVoices = available;
+    const gender = { FEMALE: "女聲", MALE: "男聲", NEUTRAL: "中性" };
+    $("audioVoice").replaceChildren(new Option("裝置語音", ""), ...available.map(voice =>
+      new Option([voice.name, gender[voice.gender]].filter(Boolean).join(" · "), voice.name)));
+    if (available.some(voice => voice.name === selected)) $("audioVoice").value = selected;
+    set("cloudStatus", available.length
+      ? "選用 Google 聲音生成音檔時，朗讀文字會傳給 Google，並可能產生費用。"
+      : "Google 沒有提供這本書語言的聲音。");
+  } catch (error) {
+    if (config === credentials && book === entry) set("cloudStatus", error.message);
+  } finally {
+    $("loadCloudVoices").disabled = false;
+  }
+};
+$("audioVoice").onchange = () => localStorage.setItem("cloudVoice:" + book.language, JSON.stringify($("audioVoice").value));
 $("prepare").onclick = async () => {
   if (generation) {
     generation.abort();
@@ -302,6 +367,8 @@ $("prepare").onclick = async () => {
     return;
   }
   const entry = book;
+  const voice = cloudVoices.find(voice => voice.name === $("audioVoice").value);
+  const credentials = config;
   audio.pause();
   stopSpeech();
   const controller = new AbortController();
@@ -310,7 +377,10 @@ $("prepare").onclick = async () => {
   try {
     const prepared = await renderTrack(entry, position, Number($("length").value), controller.signal, message => {
       if (!controller.signal.aborted) set("audioStatus", message);
-    });
+    }, voice ? {
+      name: voice.name,
+      batch: (texts, signal) => synthesizeCloudBatch(credentials, voice, texts, signal),
+    } : undefined);
     controller.signal.throwIfAborted();
     if (entry === book && trackTime(prepared, position) !== null) attachTrack(prepared);
     else if (entry === book) set("audioStatus", "音檔已儲存，請回到生成時選擇的段落播放。");
@@ -368,6 +438,7 @@ $("syncForm").onsubmit = event => {
     return;
   }
   config = { endpoint, secret };
+  clearCloudVoices();
   localStorage.setItem("sync", JSON.stringify(config));
   $("dialog").close();
   if (book) {
