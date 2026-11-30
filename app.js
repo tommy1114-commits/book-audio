@@ -5,6 +5,8 @@ import { fetchCloudVoices, synthesizeCloudBatch } from "./cloud-voice.js";
 
 const $ = id => document.getElementById(id);
 const audio = $("audio");
+const voicePreview = $("voicePreview");
+const trackSeek = $("trackSeek");
 const speech = window.speechSynthesis;
 const positions = readLocal("positions", {});
 const voices = [];
@@ -24,6 +26,8 @@ let lastSavedSecond = 0;
 let shownSection;
 let highlightedText;
 let cloudVoices = [];
+let previewRequest;
+let previewUrl;
 
 const newPosition = () => ({ section: 0, chunk: 0, fraction: 0, updatedAt: 0 });
 const samePlace = (a, b) => a.section === b.section && a.chunk === b.chunk && Math.abs(a.fraction - b.fraction) < .001;
@@ -163,6 +167,7 @@ function speak() {
     set("playStatus", "這個瀏覽器沒有即時朗讀功能。你可以使用鎖屏播放來生成音檔。");
     return;
   }
+  clearVoicePreview();
   pauseAudio();
   speaking = true;
   set("playStatus", "");
@@ -227,7 +232,7 @@ function releaseTrack() {
 function describeTrack(prepared) {
   const first = prepared.cues[0];
   const last = prepared.cues.at(-1);
-  const location = cue => book.sections[cue.section].title + "第 " + (cue.chunk + 1) + " 段";
+  const location = cue => book.sections[cue.section].title + " · 第 " + (cue.chunk + 1) + " 段";
   const range = first === last ? location(first) : location(first) + " ～ " + location(last);
   const seconds = Math.round(last.seconds + last.duration);
   const duration = Math.floor(seconds / 60) + " 分 " + (seconds % 60) + " 秒";
@@ -241,8 +246,9 @@ function attachTrack(prepared) {
   lastSavedSecond = 0;
   objectUrl = URL.createObjectURL(track.blob);
   audio.src = objectUrl;
-  audio.defaultPlaybackRate = Number($("rate").value);
-  audio.playbackRate = Number($("rate").value);
+  applyTrackSpeed();
+  set("trackStatus", "");
+  updateTrackControls();
   $("savedTracks").value = track.id;
   set("trackDetails", describeTrack(track));
   $("savedAudio").hidden = false;
@@ -252,7 +258,8 @@ function showTracks() {
   const available = [...tracks.values()].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   $("savedTracks").replaceChildren(...available.map(prepared => {
     const date = prepared.createdAt ? new Date(prepared.createdAt).toLocaleString("zh-TW") + " · " : "";
-    return new Option(date + describeTrack(prepared), prepared.id);
+    const first = prepared.cues[0];
+    return new Option(date + "第 " + (first.section + 1) + " 章 · 第 " + (first.chunk + 1) + " 段起", prepared.id);
   }));
   if (track) $("savedTracks").value = track.id;
   else if (available.length) attachTrack(available[0]);
@@ -346,14 +353,28 @@ $("play").onclick = () => {
   } else speak();
 };
 $("rate").onchange = () => {
-  audio.defaultPlaybackRate = Number($("rate").value);
-  audio.playbackRate = Number($("rate").value);
   if (speaking) { stopSpeech(); speak(); }
 };
 $("voice").onchange = () => { if (speaking) { stopSpeech(); speak(); } };
+function clearVoicePreview() {
+  previewRequest?.abort();
+  previewRequest = undefined;
+  $("previewVoice").disabled = !$("audioVoice").value;
+  if (previewUrl) {
+    voicePreview.pause();
+    voicePreview.removeAttribute("src");
+    voicePreview.load();
+    URL.revokeObjectURL(previewUrl);
+    previewUrl = undefined;
+  }
+  voicePreview.hidden = true;
+  set("previewStatus", "");
+}
+
 function clearCloudVoices() {
   cloudVoices = [];
   $("audioVoice").replaceChildren(new Option("裝置語音", ""));
+  clearVoicePreview();
   set("cloudStatus", "");
 }
 
@@ -375,8 +396,9 @@ $("loadCloudVoices").onclick = async () => {
     $("audioVoice").replaceChildren(new Option("裝置語音", ""), ...available.map(voice =>
       new Option([voice.name, gender[voice.gender]].filter(Boolean).join(" · "), voice.name)));
     if (available.some(voice => voice.name === selected)) $("audioVoice").value = selected;
+    clearVoicePreview();
     set("cloudStatus", available.length
-      ? "選用 Google 聲音生成音檔時，朗讀文字會傳給 Google，並可能產生費用。"
+      ? "試聽會使用固定範例。生成音檔時會將書籍段落傳給 Google。兩者皆可能產生費用。"
       : "Google 沒有提供這本書語言的聲音。");
   } catch (error) {
     if (config === credentials && book === entry) set("cloudStatus", error.message);
@@ -384,7 +406,65 @@ $("loadCloudVoices").onclick = async () => {
     $("loadCloudVoices").disabled = false;
   }
 };
-$("audioVoice").onchange = () => localStorage.setItem("cloudVoice:" + book.language, JSON.stringify($("audioVoice").value));
+$("audioVoice").onchange = () => {
+  clearVoicePreview();
+  localStorage.setItem("cloudVoice:" + book.language, JSON.stringify($("audioVoice").value));
+};
+
+$("previewVoice").onclick = async () => {
+  const voice = cloudVoices.find(item => item.name === $("audioVoice").value);
+  if (!voice) return;
+  if (previewUrl) {
+    const currentUrl = previewUrl;
+    voicePreview.currentTime = 0;
+    await voicePreview.play().catch(() => {
+      if (previewUrl === currentUrl) set("previewStatus", "請按下方播放器的播放鍵試聽。");
+    });
+    return;
+  }
+  const examples = {
+    cmn: "你好，歡迎來到聽書架。現在，讓我們一起聽一段故事。",
+    yue: "你好，歡迎嚟到聽書架。而家，一齊聽一段故事啦。",
+    en: "Welcome to the listening shelf. Let's listen to a short story together.",
+    ja: "ようこそ。これから短い物語を一緒に聞きましょう。",
+  };
+  const language = voice.language.split("-")[0].toLowerCase();
+  const controller = new AbortController();
+  previewRequest = controller;
+  $("previewVoice").disabled = true;
+  set("previewStatus", "正在準備試聽…");
+  try {
+    const [clip] = await synthesizeCloudBatch(config, voice, [examples[language] || "1, 2, 3. 4, 5, 6."], controller.signal);
+    if (controller.signal.aborted) return;
+    previewUrl = URL.createObjectURL(new Blob([clip], { type: "audio/wav" }));
+    voicePreview.src = previewUrl;
+    voicePreview.hidden = false;
+    set("previewStatus", "");
+    try { await voicePreview.play(); }
+    catch {
+      if (!controller.signal.aborted) set("previewStatus", "請按下方播放器的播放鍵試聽。");
+    }
+  } catch (error) {
+    if (!controller.signal.aborted) set("previewStatus", "無法試聽。 " + error.message);
+  } finally {
+    if (previewRequest === controller) {
+      previewRequest = undefined;
+      $("previewVoice").disabled = false;
+    }
+  }
+};
+
+voicePreview.onplay = () => {
+  pauseAudio();
+  stopSpeech();
+  set("previewStatus", "");
+};
+voicePreview.onerror = () => {
+  if (previewUrl) {
+    clearVoicePreview();
+    set("previewStatus", "無法播放試聽音檔，請再試一次。");
+  }
+};
 $("prepare").onclick = async () => {
   if (generation) {
     generation.abort();
@@ -394,6 +474,7 @@ $("prepare").onclick = async () => {
   const entry = book;
   const voice = cloudVoices.find(voice => voice.name === $("audioVoice").value);
   const credentials = config;
+  clearVoicePreview();
   pauseAudio();
   stopSpeech();
   const controller = new AbortController();
@@ -428,7 +509,58 @@ $("prepare").onclick = async () => {
   }
 };
 
+function timeLabel(seconds) {
+  const whole = Math.floor(seconds);
+  return Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0");
+}
+
+function updateTrackControls() {
+  const duration = track && audio.readyState && Number.isFinite(audio.duration) ? audio.duration : 0;
+  const elapsed = duration ? Math.min(audio.currentTime, duration) : 0;
+  trackSeek.max = duration || 1;
+  trackSeek.value = elapsed;
+  trackSeek.disabled = $("trackBack").disabled = $("trackForward").disabled = !duration;
+  set("trackElapsed", timeLabel(elapsed));
+  set("trackTotal", timeLabel(duration));
+  trackSeek.setAttribute("aria-valuetext", timeLabel(elapsed) + " / " + timeLabel(duration));
+  set("trackPlay", audio.paused || audio.ended ? "播放" : "暫停");
+}
+
+function applyTrackSpeed() {
+  const speed = Number($("trackSpeed").value);
+  audio.defaultPlaybackRate = speed;
+  audio.playbackRate = speed;
+}
+
+const savedSpeed = readLocal("trackSpeed", "1");
+if (["1", "1.25", "1.5", "1.75", "2"].includes(savedSpeed)) $("trackSpeed").value = savedSpeed;
+$("trackSpeed").onchange = () => {
+  applyTrackSpeed();
+  localStorage.setItem("trackSpeed", JSON.stringify($("trackSpeed").value));
+};
+
+$("trackPlay").onclick = async () => {
+  if (!track) return;
+  if (!audio.paused && !audio.ended) {
+    audio.pause();
+    return;
+  }
+  const selected = track;
+  set("trackStatus", "");
+  try { await audio.play(); }
+  catch (error) {
+    if (track === selected && error.name !== "AbortError") set("trackStatus", "無法播放這段音檔，請再試一次。");
+  }
+};
+trackSeek.oninput = () => { audio.currentTime = Number(trackSeek.value); };
+$("trackBack").onclick = () => { audio.currentTime = Math.max(0, audio.currentTime - 10); };
+$("trackForward").onclick = () => { audio.currentTime = Math.min(audio.duration, audio.currentTime + 10); };
+audio.onloadedmetadata = updateTrackControls;
+audio.ondurationchange = updateTrackControls;
+
 audio.onplay = () => {
+  updateTrackControls();
+  clearVoicePreview();
   audioActive = true;
   stopSpeech();
   saveAudio(true);
@@ -439,14 +571,19 @@ audio.onplay = () => {
     navigator.mediaSession.metadata = new MediaMetadata({ title: book.title, artist: book.author });
   }
 };
-audio.ontimeupdate = () => { if (!audio.paused) saveAudio(); };
+audio.ontimeupdate = () => {
+  updateTrackControls();
+  if (!audio.paused) saveAudio();
+};
 audio.onpause = () => {
+  updateTrackControls();
   if (!audio.paused) return;
   saveAudio(true);
   audioActive = false;
 };
 audio.onseeking = () => { if (!audio.paused) saveAudio(true); };
 audio.onended = () => {
+  updateTrackControls();
   if (!track) return;
   if (track.next.section < book.sections.length) {
     const next = track.next;
@@ -458,7 +595,7 @@ audio.onended = () => {
     set("audioStatus", "已播完這本書。");
   }
 };
-audio.onerror = () => { if (track) set("audioStatus", "瀏覽器無法開啟這段音檔，請重新生成。"); };
+audio.onerror = () => { if (track) set("trackStatus", "瀏覽器無法開啟這段音檔，請重新生成。"); };
 
 $("settings").onclick = () => {
   $("endpoint").value = config.endpoint || "";

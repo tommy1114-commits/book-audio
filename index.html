@@ -34,14 +34,32 @@
         <p>從書架匯入一本含文字的 EPUB，就能開始朗讀。</p>
       </div>
       <div id="reader" hidden>
+        <h1 id="title"></h1>
         <p id="author" class="author"></p>
         <div id="savedAudio" class="saved-audio" hidden>
           <label for="savedTracks">已生成的音檔</label>
           <select id="savedTracks"></select>
           <p id="trackDetails"></p>
-          <audio id="audio" controls preload="metadata"></audio>
+          <audio id="audio" preload="metadata" hidden></audio>
+          <div class="track-transport">
+            <input id="trackSeek" type="range" min="0" max="1" step="any" value="0" aria-label="音檔播放進度" disabled>
+            <div class="track-times" aria-hidden="true"><span id="trackElapsed">0:00</span><span id="trackTotal">0:00</span></div>
+            <div class="track-actions">
+              <div class="track-buttons">
+                <button id="trackBack" type="button" aria-label="倒退 10 秒" disabled>−10 秒</button>
+                <button id="trackPlay" class="primary" type="button">播放</button>
+                <button id="trackForward" type="button" aria-label="快轉 10 秒" disabled>＋10 秒</button>
+              </div>
+              <label class="track-speed">倍速
+                <select id="trackSpeed">
+                  <option value="1">1×</option><option value="1.25">1.25×</option>
+                  <option value="1.5">1.5×</option><option value="1.75">1.75×</option><option value="2">2×</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <p id="trackStatus" role="status"></p>
         </div>
-        <h1 id="title"></h1>
         <label class="chapter">章節 <select id="chapter"></select></label>
         <div class="excerpt">
           <div class="heading"><div id="position"></div><button id="findPosition" type="button">目前位置</button></div>
@@ -63,8 +81,11 @@
           <div class="preferences">
             <label>音檔語音 <select id="audioVoice"><option value="">裝置語音</option></select></label>
             <button id="loadCloudVoices" type="button">載入 Google 聲音</button>
+            <button id="previewVoice" type="button" disabled>試聽</button>
           </div>
           <p id="cloudStatus" role="status"></p>
+          <p id="previewStatus" role="status"></p>
+          <audio id="voicePreview" controls hidden aria-label="Google 聲音試聽"></audio>
           <div class="controls prepare">
             <label>預備長度 <select id="length"><option value="1">約 1 分鐘</option><option value="5">約 5 分鐘</option><option value="15">約 15 分鐘</option><option value="30" selected>約 30 分鐘</option><option value="60">約 60 分鐘</option></select></label>
             <button id="prepare" type="button">生成音檔</button>
