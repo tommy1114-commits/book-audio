@@ -48,7 +48,10 @@ button:disabled { opacity: .6; cursor: default; }
 .preferences label { min-width: 0; }
 #voice, #audioVoice { max-width: min(100%, 21rem); }
 .background { border-block: 1px solid var(--line); padding-block: 1rem; margin-block: 1rem; }
-.background audio { width: 100%; margin-top: 1rem; }
+.prepare-target, .track-range { font-size: .93rem; padding: .55rem .8rem; border-radius: .55rem; margin-block: .65rem; line-height: 1.45; }
+.prepare-target { background: #15222b; border: 1px dashed #3f5563; color: #c4d7e0; }
+.track-range { background: #172d24; border: 1px solid #2e5948; color: var(--mint); font-weight: 500; }
+.background audio { width: 100%; margin-top: .5rem; }
 [role="status"]:not(:empty) { margin-top: .65rem; }
 dialog { max-width: min(31rem, calc(100% - 2rem)); border: 1px solid var(--line); border-radius: 1rem; padding: 1.4rem; background: var(--panel); }
 dialog::backdrop { background: #080c10bb; }

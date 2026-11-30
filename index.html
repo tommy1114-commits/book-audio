@@ -63,6 +63,8 @@
             <label>預備長度 <select id="length"><option value="1">約 1 分鐘</option><option value="5">約 5 分鐘</option><option value="15">約 15 分鐘</option><option value="30" selected>約 30 分鐘</option><option value="60">約 60 分鐘</option></select></label>
             <button id="prepare" type="button">生成音檔</button>
           </div>
+          <p id="prepareTarget" class="prepare-target"></p>
+          <p id="trackRange" class="track-range" hidden></p>
           <audio id="audio" controls preload="metadata" hidden></audio>
           <p id="audioStatus" role="status"></p>
         </section>

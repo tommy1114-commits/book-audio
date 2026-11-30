@@ -28,6 +28,88 @@ const samePlace = (a, b) => a.section === b.section && a.chunk === b.chunk && Ma
 const set = (id, text) => { $(id).textContent = text; };
 const chunkText = () => book.sections[position.section].chunks[position.chunk];
 
+const CHARS_PER_PAGE = 300;
+
+function bookStats(entry) {
+  let totalChars = 0;
+  let totalChunks = 0;
+  for (const s of entry.sections) {
+    totalChunks += s.chunks.length;
+    for (const c of s.chunks) totalChars += c.length;
+  }
+  const totalPages = Math.max(1, Math.ceil(totalChars / CHARS_PER_PAGE));
+  return { totalChars, totalChunks, totalPages };
+}
+
+function positionProgress(entry, pos) {
+  if (!entry || !pos) return { percent: "0.0%", page: 1, totalPages: 1 };
+  const stats = entry._stats || (entry._stats = bookStats(entry));
+  let chars = 0;
+  for (let sIndex = 0; sIndex < entry.sections.length; sIndex++) {
+    const s = entry.sections[sIndex];
+    if (sIndex < pos.section) {
+      for (const c of s.chunks) chars += c.length;
+    } else if (sIndex === pos.section) {
+      const maxC = Math.min(pos.chunk, s.chunks.length);
+      for (let cIndex = 0; cIndex < maxC; cIndex++) {
+        chars += s.chunks[cIndex].length;
+      }
+      if (s.chunks[pos.chunk]) {
+        chars += Math.floor(s.chunks[pos.chunk].length * (pos.fraction || 0));
+      }
+      break;
+    }
+  }
+  const percentNum = stats.totalChars ? Math.min(100, Math.max(0, (chars / stats.totalChars) * 100)) : 0;
+  const page = Math.min(stats.totalPages, Math.max(1, Math.floor(chars / CHARS_PER_PAGE) + 1));
+  return {
+    percent: percentNum.toFixed(1) + "%",
+    page,
+    totalPages: stats.totalPages,
+    chars,
+    totalChars: stats.totalChars,
+  };
+}
+
+function updatePrepareTarget() {
+  if (!book || !position) {
+    set("prepareTarget", "");
+    return;
+  }
+  const section = book.sections[position.section];
+  const progress = positionProgress(book, position);
+  const title = section?.title ? `「${section.title}」` : "";
+  set("prepareTarget", `📍 預計生成起點：第 ${position.section + 1} 章${title} 第 ${position.chunk + 1} 段（全書 ${progress.percent} · 約第 ${progress.page}/${progress.totalPages} 頁）`);
+}
+
+function updateTrackRange(prepared) {
+  const el = $("trackRange");
+  if (!prepared || !prepared.cues || !prepared.cues.length) {
+    el.hidden = true;
+    el.textContent = "";
+    return;
+  }
+  const first = prepared.cues[0];
+  const last = prepared.cues[prepared.cues.length - 1];
+  const startSec = book.sections[first.section];
+  const endSec = book.sections[last.section];
+  const startProg = positionProgress(book, { section: first.section, chunk: first.chunk, fraction: 0 });
+  const endProg = positionProgress(book, { section: last.section, chunk: last.chunk, fraction: 0.99 });
+  const totalSeconds = Math.round(last.seconds + last.duration);
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  const durStr = (mins > 0 ? `${mins} 分 ` : "") + `${secs} 秒`;
+
+  const startTitle = startSec?.title ? `「${startSec.title}」` : "";
+  const endTitle = endSec?.title ? `「${endSec.title}」` : "";
+  const rangeDesc = (first.section === last.section)
+    ? `第 ${first.section + 1} 章${startTitle} 第 ${first.chunk + 1}～${last.chunk + 1} 段`
+    : `第 ${first.section + 1} 章${startTitle} 第 ${first.chunk + 1} 段 ～ 第 ${last.section + 1} 章${endTitle} 第 ${last.chunk + 1} 段`;
+
+  el.textContent = `🎧 本段音檔範圍：${rangeDesc}（全書 ${startProg.percent} ～ ${endProg.percent} · 約第 ${startProg.page}～${endProg.page} 頁，時長 ${durStr}）`;
+  el.hidden = false;
+}
+
 function library() {
   const entries = books.map(entry => {
     const li = document.createElement("li");
@@ -66,8 +148,10 @@ function display() {
     highlightedText?.removeAttribute("aria-current");
     current.setAttribute("aria-current", "true");
     highlightedText = current;
-    set("position", "第 " + (position.chunk + 1) + " 段，共 " + section.chunks.length + " 段");
+    const progress = positionProgress(book, position);
+    set("position", `全書 ${progress.percent} · 約第 ${progress.page}/${progress.totalPages} 頁（第 ${position.section + 1} 章 · 第 ${position.chunk + 1}/${section.chunks.length} 段）`);
   }
+  updatePrepareTarget();
   set("play", speaking ? "暫停朗讀" : "開始朗讀");
   $("previous").disabled = !position.section && !position.chunk;
   $("next").disabled = !neighbor(1);
@@ -212,6 +296,7 @@ function releaseTrack() {
   track = undefined;
   audio.removeAttribute("src");
   audio.hidden = true;
+  updateTrackRange(null);
   if (objectUrl) URL.revokeObjectURL(objectUrl);
   objectUrl = undefined;
 }
@@ -237,7 +322,8 @@ function attachTrack(prepared) {
   audio.defaultPlaybackRate = Number($("rate").value);
   audio.playbackRate = Number($("rate").value);
   seekTrack();
-  if (track) set("audioStatus", (track.voice ? track.voice + " 音檔" : "音檔") + "已就緒。請按播放，再鎖定手機。");
+  updateTrackRange(prepared);
+  if (track) set("audioStatus", (track.voice ? track.voice + " 音檔" : "音檔") + "已就緒。請按播放鍵，再鎖定手機。");
 }
 
 async function openBook(entry) {
@@ -259,7 +345,9 @@ async function openBook(entry) {
   clearCloudVoices();
   for (const id of ["playStatus", "syncStatus", "audioStatus"]) set(id, "");
   $("chapter").replaceChildren(...entry.sections.map((section, index) => new Option(section.title, index)));
+  updateTrackRange(null);
   display();
+  updatePrepareTarget();
   library();
   await syncBook(entry);
   try {
