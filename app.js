@@ -18,6 +18,9 @@ let libraryQueue = Promise.resolve();
 let librarySyncing = false;
 let audioSyncQueue = Promise.resolve();
 let syncingAudioEntry;
+let uploadingAudio = false;
+let screenWakeLock;
+let requestingWakeLock = false;
 let pollingProgress = false;
 const PROGRESS_INTERVAL = 5000;
 let lastPushedTrackSecond = 0;
@@ -306,7 +309,8 @@ async function openBook(entry) {
   set("title", entry.title);
   set("author", entry.author);
   clearCloudVoices();
-  for (const id of ["playStatus", "syncStatus", "audioStatus", "trackSyncStatus"]) set(id, "");
+  for (const id of ["playStatus", "syncStatus", "audioStatus"]) set(id, "");
+  showTrackSyncStatus("");
   $("chapter").replaceChildren(...entry.sections.map((section, index) => new Option(section.title, index)));
   display();
   library();
@@ -425,6 +429,35 @@ function validCloudClip(entry, item) {
       Boolean(entry.sections[item.metadata.next.section]?.chunks[item.metadata.next.chunk]));
 }
 
+async function updateUploadWakeLock() {
+  if (!uploadingAudio || document.hidden) {
+    const lock = screenWakeLock;
+    screenWakeLock = undefined;
+    if (lock && !lock.released) await lock.release().catch(() => {});
+    return;
+  }
+  if (requestingWakeLock || (screenWakeLock && !screenWakeLock.released) || !navigator.wakeLock) return;
+  requestingWakeLock = true;
+  try {
+    const lock = await navigator.wakeLock.request("screen");
+    if (uploadingAudio && !document.hidden) screenWakeLock = lock;
+    else await lock.release();
+  } catch {
+    // Uploads continue when the browser or operating system denies the wake lock.
+  } finally {
+    requestingWakeLock = false;
+  }
+}
+
+function showTrackSyncStatus(text, uploading = false) {
+  if (uploadingAudio !== uploading) {
+    uploadingAudio = uploading;
+    void updateUploadWakeLock();
+  }
+  $("trackSyncStatus").classList.toggle("is-uploading", uploading);
+  set("trackSyncStatus", text);
+}
+
 function syncAudio(entry) {
   const credentials = config;
   if (!entry || !credentials.endpoint) return;
@@ -441,7 +474,7 @@ function syncAudio(entry) {
       for (const item of available) {
         if (book !== entry || config !== credentials) return;
         if (tracks.has(item.id)) continue;
-        set("trackSyncStatus", "正在下載雲端音檔…");
+        showTrackSyncStatus("正在下載雲端音檔…");
         const downloaded = await downloadAudio(credentials, entry.id, item);
         await storeRequest("audio", "put", downloaded);
         if (book !== entry || config !== credentials) return;
@@ -457,12 +490,12 @@ function syncAudio(entry) {
       for (const prepared of tracks.values()) {
         if (book !== entry || config !== credentials) return;
         if (!prepared.bookId || remoteIds.has(prepared.id)) continue;
-        set("trackSyncStatus", "正在上傳音檔，完成後即可在其他裝置接續播放…");
+        showTrackSyncStatus("正在上傳音檔。請保持網頁開啟，直到顯示「音檔已同步」。", true);
         await uploadAudio(credentials, prepared);
       }
-      if (book === entry && config === credentials && tracks.size) set("trackSyncStatus", "音檔已同步。");
+      if (book === entry && config === credentials && tracks.size) showTrackSyncStatus("音檔已同步。");
     } catch (error) {
-      if (book === entry && config === credentials) set("trackSyncStatus", "音檔同步未完成。 " + error.message);
+      if (book === entry && config === credentials) showTrackSyncStatus("音檔同步未完成。 " + error.message);
     } finally {
       syncingAudioEntry = undefined;
     }
@@ -915,6 +948,7 @@ $("syncForm").onsubmit = event => {
     return;
   }
   config = { endpoint, secret };
+  showTrackSyncStatus("");
   clearCloudVoices();
   localStorage.setItem("sync", JSON.stringify(config));
   $("dialog").close();
@@ -938,6 +972,7 @@ window.addEventListener("pagehide", () => {
   if (audioActive && !audio.ended) publishTrackPosition(audio.currentTime, true);
 });
 document.addEventListener("visibilitychange", () => {
+  void updateUploadWakeLock();
   if (document.hidden) {
     saveTrackProgress(true);
     if (audioActive && !audio.ended) publishTrackPosition(audio.currentTime, true);
