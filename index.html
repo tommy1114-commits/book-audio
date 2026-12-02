@@ -1,60 +1,112 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-Hant">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#1D4ED8" />
-  <title>第三層還原教學｜極致少 5 版</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%231E293B'/%3E%3Crect x='8' y='8' width='14' height='14' rx='2' fill='%23FACC15'/%3E%3Crect x='25' y='8' width='14' height='14' rx='2' fill='%23FACC15'/%3E%3Crect x='42' y='8' width='14' height='14' rx='2' fill='%23FACC15'/%3E%3Crect x='8' y='25' width='14' height='14' rx='2' fill='%23FACC15'/%3E%3Crect x='25' y='25' width='14' height='14' rx='2' fill='%23FACC15'/%3E%3Crect x='42' y='25' width='14' height='14' rx='2' fill='%23FACC15'/%3E%3Crect x='8' y='42' width='14' height='14' rx='2' fill='%23FACC15'/%3E%3Crect x='25' y='42' width='14' height='14' rx='2' fill='%23FACC15'/%3E%3Crect x='42' y='42' width='14' height='14' rx='2' fill='%23FACC15'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="./styles.css?v=3" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f5f7f4">
+  <meta name="description" content="匯入 EPUB，朗讀並同步播放進度。">
+  <title>聽書架</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="importmap">
+    {"imports":{
+      "piper-plus":"https://unpkg.com/piper-plus@0.9.1/src/index.js",
+      "@piper-plus/g2p":"https://cdn.jsdelivr.net/npm/@piper-plus/g2p@0.5.0/src/index.js",
+      "onnxruntime-web":"https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.min.mjs"
+    }}
+  </script>
+  <script type="module" src="./app.js"></script>
 </head>
 <body>
-  <div class="app-shell">
-    <header class="topbar">
-      <div class="topbar-left">
-        <button id="btn-home" class="icon-btn" type="button" aria-label="回到首頁" title="回到首頁">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M3 10.5L12 3l9 7.5" />
-            <path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5" />
-          </svg>
-        </button>
-        <div class="topbar-title-wrap">
-          <span class="topbar-title" id="topbar-title">第三層還原教學</span>
-          <span class="topbar-sub">極致少 5 版 · 數字 1～8</span>
+  <header class="header">
+    <div class="brand"><span class="mark" aria-hidden="true">◖◗</span> 聽書架</div>
+    <button id="settings" type="button">同步設定</button>
+  </header>
+  <main>
+    <aside class="panel library">
+      <div class="heading"><h2>我的書架</h2><button id="import" class="primary" type="button">匯入 EPUB</button></div>
+      <input id="file" type="file" accept=".epub,application/epub+zip" hidden>
+      <ul id="books"></ul>
+      <p id="libraryStatus" role="status"></p>
+    </aside>
+    <section class="panel studio" aria-label="播放器">
+      <div id="empty">
+        <h1>把書變成聲音</h1>
+        <p>從書架匯入一本含文字的 EPUB，就能開始朗讀。</p>
+      </div>
+      <div id="reader" hidden>
+        <h1 id="title"></h1>
+        <p id="author" class="author"></p>
+        <div id="savedAudio" class="saved-audio" hidden>
+          <label for="savedTracks">已生成的音檔</label>
+          <select id="savedTracks"></select>
+          <p id="trackDetails"></p>
+          <audio id="audio" preload="metadata" hidden></audio>
+          <div class="track-transport">
+            <input id="trackSeek" type="range" min="0" max="1" step="any" value="0" aria-label="音檔播放進度" disabled>
+            <div class="track-times" aria-hidden="true"><span id="trackElapsed">0:00</span><span id="trackTotal">0:00</span></div>
+            <div class="track-actions">
+              <div class="track-buttons">
+                <button id="trackBack" type="button" aria-label="倒退 10 秒" disabled>−10 秒</button>
+                <button id="trackPlay" class="primary" type="button">播放</button>
+                <button id="trackForward" type="button" aria-label="快轉 10 秒" disabled>＋10 秒</button>
+              </div>
+              <label class="track-speed">倍速
+                <select id="trackSpeed">
+                  <option value="1">1×</option><option value="1.25">1.25×</option>
+                  <option value="1.5">1.5×</option><option value="1.75">1.75×</option><option value="2">2×</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <p id="trackStatus" role="status"></p>
         </div>
-      </div>
-      <button id="btn-legend" class="legend-pill" type="button" aria-haspopup="dialog">
-        <span>1～8 對照</span>
-      </button>
-    </header>
-
-    <main id="app-main" class="app-main" aria-live="polite"></main>
-  </div>
-
-  <!-- Quick 1~8 Notation Modal -->
-  <div id="legend-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="legend-modal-title">
-    <div class="modal-sheet">
-      <div class="modal-header">
-        <h2 id="legend-modal-title">數字 1～8 旋轉對照表</h2>
-        <button id="btn-close-legend" class="icon-btn" type="button" aria-label="關閉">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
-            <path d="M18 6L6 18M6 6l12 12" />
-          </svg>
-        </button>
-      </div>
-      <div class="modal-body">
-        <p class="modal-note">拿法：<strong>白底朝下、黃面朝上</strong>，公式以數字為主、括號字母為輔；轉 180° 會寫成兩次相同數字（如 <code>2 2</code>）。</p>
-        <div id="legend-grid" class="legend-grid"></div>
-        <div class="tip-box">
-          <strong>💡 減少左手食指「5」小技巧：</strong>遇到少數避不掉的 <code>5</code>（上右）時，可用右手食指從右前上角往右「回勾」代打左手食指。
+        <label class="chapter">章節 <select id="chapter"></select></label>
+        <div class="excerpt">
+          <div class="heading"><div id="position"></div><button id="findPosition" type="button">目前位置</button></div>
+          <p class="reading-hint">點選內文，就從那一段開始聽。</p>
+          <div id="chapterText" aria-label="章節內文" role="region" tabindex="0"></div>
         </div>
+        <div class="controls">
+          <button id="previous" type="button">上一段</button>
+          <button id="play" type="button" class="primary">開始朗讀</button>
+          <button id="next" type="button">下一段</button>
+        </div>
+        <div class="preferences">
+          <label>語速 <select id="rate"><option value=".8">0.8×</option><option value="1" selected>1×</option><option value="1.15">1.15×</option><option value="1.3">1.3×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>
+          <label>即時朗讀聲音 <select id="voice"><option value="">自動</option></select></label>
+        </div>
+        <section class="background">
+          <h2>鎖屏播放</h2>
+          <p>先生成一段連續音檔，按播放器的播放鍵後再鎖屏。生成時請保持網頁開啟。</p>
+          <div class="preferences">
+            <label>音檔語音 <select id="audioVoice"><option value="">裝置語音</option></select></label>
+            <button id="loadCloudVoices" type="button">載入 Google 聲音</button>
+            <button id="previewVoice" type="button" disabled>試聽</button>
+          </div>
+          <p id="cloudStatus" role="status"></p>
+          <p id="previewStatus" role="status"></p>
+          <audio id="voicePreview" controls hidden aria-label="Google 聲音試聽"></audio>
+          <div class="controls prepare">
+            <label>預備長度 <select id="length"><option value="1">約 1 分鐘</option><option value="5">約 5 分鐘</option><option value="10">約 10 分鐘</option><option value="15">約 15 分鐘</option><option value="30" selected>約 30 分鐘</option><option value="60">約 60 分鐘</option></select></label>
+            <button id="prepare" type="button">生成音檔</button>
+          </div>
+          <p id="audioStatus" role="status"></p>
+        </section>
+        <p id="playStatus" role="status"></p>
+        <button id="syncNow" type="button">同步這本書</button>
+        <p id="syncStatus" role="status"></p>
       </div>
-    </div>
-  </div>
-
-  <script src="./cube-engine.js?v=3"></script>
-  <script src="./cube3d.js?v=3"></script>
-  <script src="./data.js?v=3"></script>
-  <script src="./app.js?v=3"></script>
+    </section>
+  </main>
+  <dialog id="dialog">
+    <form id="syncForm">
+      <h2>Google 試算表同步</h2>
+      <p>在每台裝置輸入同一組網址和同步密鑰，再匯入相同的 EPUB。</p>
+      <label>Apps Script 部署網址 <input id="endpoint" type="url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></label>
+      <label>同步密鑰 <input id="secret" type="password" autocomplete="off"></label>
+      <p id="configStatus" role="status"></p>
+      <div class="controls"><button id="closeSettings" type="button">關閉</button><button class="primary">儲存設定</button></div>
+    </form>
+  </dialog>
 </body>
 </html>
