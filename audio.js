@@ -98,9 +98,14 @@ export async function renderTrack(book, start, minutes, signal, status, voice) {
     signal.throwIfAborted();
     const batch = [];
     const batchSize = voice ? 4 : 1;
+    const maxBatchChars = 220;
+    let batchChars = 0;
     while (batch.length < batchSize && section < book.sections.length) {
       const chunks = book.sections[section].chunks;
-      batch.push({ section, chunk, text: chunks[chunk] });
+      const text = chunks[chunk];
+      if (voice && batch.length && batchChars + text.length > maxBatchChars) break;
+      batch.push({ section, chunk, text });
+      batchChars += text.length;
       chunk++;
       if (chunk === chunks.length) {
         section++;

@@ -480,7 +480,11 @@ $("prepare").onclick = async () => {
   const controller = new AbortController();
   generation = controller;
   set("prepare", "取消生成");
+  let wakeLock;
   try {
+    if (navigator.wakeLock) {
+      wakeLock = await navigator.wakeLock.request("screen").catch(() => undefined);
+    }
     const prepared = await renderTrack(entry, position, Number($("length").value), controller.signal, message => {
       if (!controller.signal.aborted) set("audioStatus", message);
     }, voice ? {
@@ -504,6 +508,7 @@ $("prepare").onclick = async () => {
   } catch (error) {
     if (entry === book) set("audioStatus", controller.signal.aborted ? "已取消生成。" : "無法生成音檔。 " + error.message);
   } finally {
+    await wakeLock?.release().catch(() => {});
     generation = undefined;
     set("prepare", "生成音檔");
   }
