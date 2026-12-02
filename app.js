@@ -429,21 +429,54 @@ function validCloudClip(entry, item) {
       Boolean(entry.sections[item.metadata.next.section]?.chunks[item.metadata.next.chunk]));
 }
 
-async function updateUploadWakeLock() {
-  if (!uploadingAudio || document.hidden) {
+function showWakeStatus(message) {
+  set("uploadWakeStatus", uploadingAudio ? message : "");
+  set("generationWakeStatus", generation && !generation.signal.aborted ? message : "");
+}
+
+function audioWorkNeedsScreen() {
+  return uploadingAudio || Boolean(generation && !generation.signal.aborted);
+}
+
+async function updateAudioWakeLock() {
+  if (!audioWorkNeedsScreen() || document.hidden) {
     const lock = screenWakeLock;
     screenWakeLock = undefined;
+    showWakeStatus("");
     if (lock && !lock.released) await lock.release().catch(() => {});
     return;
   }
-  if (requestingWakeLock || (screenWakeLock && !screenWakeLock.released) || !navigator.wakeLock) return;
+  if (screenWakeLock && !screenWakeLock.released) {
+    showWakeStatus("已請求保持螢幕亮起。");
+    return;
+  }
+  if (requestingWakeLock) return;
+  const unavailable = "無法保持螢幕亮起。可暫時延長手機的自動鎖定時間。";
+  if (!navigator.wakeLock) {
+    showWakeStatus(unavailable);
+    return;
+  }
   requestingWakeLock = true;
+  showWakeStatus("正在請求保持螢幕亮起…");
   try {
     const lock = await navigator.wakeLock.request("screen");
-    if (uploadingAudio && !document.hidden) screenWakeLock = lock;
-    else await lock.release();
+    if (!audioWorkNeedsScreen() || document.hidden) {
+      await lock.release();
+      return;
+    }
+    if (lock.released) {
+      showWakeStatus(unavailable);
+      return;
+    }
+    screenWakeLock = lock;
+    lock.addEventListener("release", () => {
+      if (screenWakeLock !== lock) return;
+      screenWakeLock = undefined;
+      showWakeStatus(document.hidden ? "" : unavailable);
+    }, { once: true });
+    showWakeStatus("已請求保持螢幕亮起。");
   } catch {
-    // Uploads continue when the browser or operating system denies the wake lock.
+    if (!document.hidden) showWakeStatus(unavailable);
   } finally {
     requestingWakeLock = false;
   }
@@ -452,7 +485,7 @@ async function updateUploadWakeLock() {
 function showTrackSyncStatus(text, uploading = false) {
   if (uploadingAudio !== uploading) {
     uploadingAudio = uploading;
-    void updateUploadWakeLock();
+    void updateAudioWakeLock();
   }
   $("trackSyncStatus").classList.toggle("is-uploading", uploading);
   set("trackSyncStatus", text);
@@ -763,6 +796,7 @@ function prepareCompletionSound() {
 $("prepare").onclick = async () => {
   if (generation) {
     generation.abort();
+    void updateAudioWakeLock();
     set("audioStatus", "正在取消生成…");
     return;
   }
@@ -776,6 +810,7 @@ $("prepare").onclick = async () => {
   stopSpeech();
   const controller = new AbortController();
   generation = controller;
+  void updateAudioWakeLock();
   set("prepare", "取消生成");
   try {
     const prepared = await renderTrack(entry, position, Number($("length").value), controller.signal, message => {
@@ -806,6 +841,7 @@ $("prepare").onclick = async () => {
   } finally {
     if (!completed) completionSound?.(false);
     generation = undefined;
+    void updateAudioWakeLock();
     set("prepare", "生成音檔");
   }
 };
@@ -972,7 +1008,7 @@ window.addEventListener("pagehide", () => {
   if (audioActive && !audio.ended) publishTrackPosition(audio.currentTime, true);
 });
 document.addEventListener("visibilitychange", () => {
-  void updateUploadWakeLock();
+  void updateAudioWakeLock();
   if (document.hidden) {
     saveTrackProgress(true);
     if (audioActive && !audio.ended) publishTrackPosition(audio.currentTime, true);

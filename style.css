@@ -48,7 +48,8 @@ button:disabled { opacity: .6; cursor: default; }
 .preferences label { min-width: 0; }
 #voice, #audioVoice { max-width: min(100%, 21rem); }
 .background { border-block: 1px solid var(--line); padding-block: 1rem; margin-block: 1rem; }
-#trackSyncStatus:empty { display: none; }
+#trackSyncStatus:empty, .wake-status:empty { display: none; }
+.wake-status { font-size: .9rem; }
 #trackSyncStatus.is-uploading {
   display: flex;
   align-items: baseline;
