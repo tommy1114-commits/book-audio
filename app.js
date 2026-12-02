@@ -1,16 +1,14 @@
 import { readEpub } from "./epub.js";
 import { EPUB_SYNC_LIMIT, libraryRequest, encodeEpub, decodeEpub, uploadAudio, downloadAudio } from "./library-sync.js";
 import { readLocal, storeRequest } from "./storage.js";
-import { renderTrack, trackPosition, trackVersion } from "./audio.js";
+import { renderTrack, trackPosition, trackTime, trackVersion } from "./audio.js";
 import { fetchCloudVoices, synthesizeCloudBatch } from "./cloud-voice.js";
 
 const $ = id => document.getElementById(id);
 const audio = $("audio");
 const voicePreview = $("voicePreview");
 const trackSeek = $("trackSeek");
-const speech = window.speechSynthesis;
 const positions = readLocal("positions", {});
-const voices = [];
 let config = readLocal("sync", {});
 let books = [];
 let libraryReady = false;
@@ -26,8 +24,6 @@ const PROGRESS_INTERVAL = 5000;
 let lastPushedTrackSecond = 0;
 let book;
 let position;
-let speaking = false;
-let speechRun = 0;
 let track;
 let tracks = new Map();
 let audioActive = false;
@@ -46,7 +42,6 @@ let previewUrl;
 const newPosition = () => ({ section: 0, chunk: 0, fraction: 0, updatedAt: 0 });
 const samePlace = (a, b) => a.section === b.section && a.chunk === b.chunk && Math.abs(a.fraction - b.fraction) < .001;
 const set = (id, text) => { $(id).textContent = text; };
-const chunkText = () => book.sections[position.section].chunks[position.chunk];
 
 function library() {
   const entries = books.map(entry => {
@@ -88,7 +83,6 @@ function display() {
     highlightedText = current;
     set("position", "第 " + (position.chunk + 1) + " 段，共 " + section.chunks.length + " 段");
   }
-  set("play", speaking ? "暫停朗讀" : "開始朗讀");
   $("previous").disabled = !position.section && !position.chunk;
   $("next").disabled = !neighbor(1);
 }
@@ -149,7 +143,7 @@ function syncBook(entry, manual = false) {
       if (credentials !== config) return;
       const remote = data.position;
       if (validPosition(entry, remote) && remote.updatedAt > (positions[entry.id]?.updatedAt || 0)) {
-        if (book?.id === entry.id && (speaking || !audio.paused || generation)) {
+        if (book?.id === entry.id && (!audio.paused || generation)) {
           set("syncStatus", "另一台裝置有較新的進度。暫停後可同步這本書。");
           return;
         }
@@ -167,64 +161,6 @@ function syncBook(entry, manual = false) {
   };
   syncQueue = syncQueue.then(operation, operation);
   return syncQueue;
-}
-
-function stopSpeech() {
-  speaking = false;
-  speechRun++;
-  speech?.cancel();
-  if (book) display();
-}
-
-function speak() {
-  if (!speech) {
-    set("playStatus", "這個瀏覽器沒有即時朗讀功能。你可以使用鎖屏播放來生成音檔。");
-    return;
-  }
-  clearVoicePreview();
-  pauseAudio();
-  speaking = true;
-  set("playStatus", "");
-  display();
-  const currentRun = ++speechRun;
-  const text = chunkText();
-  const start = Math.min(text.length - 1, Math.floor(text.length * position.fraction));
-  const utterance = new SpeechSynthesisUtterance(text.slice(start));
-  const voice = voices.find(item => item.voiceURI === $("voice").value);
-  utterance.lang = voice?.lang || book.language;
-  if (voice) utterance.voice = voice;
-  utterance.rate = Number($("rate").value);
-  utterance.onboundary = event => {
-    if (currentRun === speechRun && Number.isFinite(event.charIndex)) {
-      const boundary = start + event.charIndex;
-      remember({ section: position.section, chunk: position.chunk, fraction: Math.min(.999, boundary / text.length) });
-    }
-  };
-  utterance.onend = () => {
-    if (currentRun !== speechRun) return;
-    const next = neighbor(1);
-    if (next) {
-      remember(next);
-      speak();
-    } else {
-      remember({ ...position, fraction: .999 }, true);
-      stopSpeech();
-      set("playStatus", "已讀完這本書。");
-    }
-  };
-  utterance.onerror = event => {
-    if (currentRun !== speechRun) return;
-    stopSpeech();
-    set("playStatus", "無法播放這個聲音。請更換聲音或生成音檔。 " + event.error);
-  };
-  speech.speak(utterance);
-}
-
-function populateVoices() {
-  const selected = $("voice").value;
-  voices.splice(0, voices.length, ...(speech?.getVoices() || []));
-  $("voice").replaceChildren(new Option("自動", ""), ...voices.map(voice => new Option(voice.name + " · " + voice.lang, voice.voiceURI)));
-  if (voices.some(voice => voice.voiceURI === selected)) $("voice").value = selected;
 }
 
 function pauseAudio() {
@@ -295,7 +231,6 @@ $("savedTracks").onchange = () => attachTrack(tracks.get($("savedTracks").value)
 async function openBook(entry) {
   if (book?.id === entry.id) return;
   if (book) {
-    stopSpeech();
     void syncBook(book);
   }
   generation?.abort();
@@ -309,7 +244,7 @@ async function openBook(entry) {
   set("title", entry.title);
   set("author", entry.author);
   clearCloudVoices();
-  for (const id of ["playStatus", "syncStatus", "audioStatus"]) set(id, "");
+  for (const id of ["syncStatus", "audioStatus"]) set(id, "");
   showTrackSyncStatus("");
   $("chapter").replaceChildren(...entry.sections.map((section, index) => new Option(section.title, index)));
   display();
@@ -331,13 +266,24 @@ async function openBook(entry) {
   }
 }
 
-function jump(next, start = false) {
+function jump(next, fromText = false) {
   if (!next) return;
-  const resume = speaking;
-  stopSpeech();
+  if (fromText && track && !audio.paused && !audio.ended) {
+    const seconds = trackTime(track, next);
+    if (seconds === null) {
+      set("trackStatus", "目前播放的音檔未包含這一段。");
+      return;
+    }
+    set("trackStatus", "");
+    awaitingTrackResume = false;
+    audio.currentTime = seconds;
+    remember(next, true);
+    updateTrackControls();
+    publishTrackPosition(seconds, true);
+    return;
+  }
   pauseAudio();
   remember(next, true);
-  if (resume || start) speak();
 }
 
 function saveAudio(force = false) {
@@ -569,7 +515,7 @@ async function refreshPlaybackProgress() {
 }
 
 function applyCloudTrackPosition(entry, remote) {
-  if (remote === null || !tracks.has(remote?.id) || !audio.paused || speaking ||
+  if (remote === null || !tracks.has(remote?.id) || !audio.paused ||
       !Number.isFinite(remote.seconds) || remote.seconds < 0 || !Number.isSafeInteger(remote.updatedAt)) return;
   const key = "cloudTrackPosition:" + entry.id;
   if (remote.updatedAt <= (readLocal(key, null)?.updatedAt || 0)) return;
@@ -634,19 +580,6 @@ $("findPosition").onclick = () => {
 };
 $("previous").onclick = () => jump(neighbor(-1));
 $("next").onclick = () => jump(neighbor(1));
-$("play").onclick = () => {
-  if (speaking) {
-    stopSpeech();
-    void syncBook(book);
-  } else {
-    speak();
-    if (speaking) void syncBook(book);
-  }
-};
-$("rate").onchange = () => {
-  if (speaking) { stopSpeech(); speak(); }
-};
-$("voice").onchange = () => { if (speaking) { stopSpeech(); speak(); } };
 function clearVoicePreview() {
   previewRequest?.abort();
   previewRequest = undefined;
@@ -747,7 +680,6 @@ $("previewVoice").onclick = async () => {
 
 voicePreview.onplay = () => {
   pauseAudio();
-  stopSpeech();
   set("previewStatus", "");
 };
 voicePreview.onerror = () => {
@@ -807,7 +739,6 @@ $("prepare").onclick = async () => {
   const credentials = config;
   clearVoicePreview();
   pauseAudio();
-  stopSpeech();
   const controller = new AbortController();
   generation = controller;
   void updateAudioWakeLock();
@@ -922,7 +853,6 @@ audio.onplay = () => {
   updateTrackControls();
   clearVoicePreview();
   audioActive = true;
-  stopSpeech();
   saveAudio(true);
   publishTrackPosition(audio.currentTime, true);
   if (navigator.audioSession) {
@@ -1032,8 +962,6 @@ setInterval(() => {
 }, 60000);
 setInterval(() => void refreshPlaybackProgress(), PROGRESS_INTERVAL);
 
-populateVoices();
-speech?.addEventListener("voiceschanged", populateVoices);
 try {
   books = await storeRequest("books", "getAll");
   library();

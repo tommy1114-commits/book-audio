@@ -33,7 +33,7 @@
     <section class="panel studio" aria-label="播放器">
       <div id="empty">
         <h1>把書變成聲音</h1>
-        <p>從書架匯入一本含文字的 EPUB，就能開始朗讀。</p>
+        <p>從書架匯入一本含文字的 EPUB，即可閱讀或生成音檔。</p>
       </div>
       <div id="reader" hidden>
         <h1 id="title"></h1>
@@ -67,17 +67,12 @@
         <label class="chapter">章節 <select id="chapter"></select></label>
         <div class="excerpt">
           <div class="heading"><div id="position"></div><button id="findPosition" type="button">目前位置</button></div>
-          <p class="reading-hint">點選內文，就從那一段開始聽。</p>
+          <p class="reading-hint">點選內文可選擇段落。播放音檔時，可點選音檔涵蓋的段落跳播。</p>
           <div id="chapterText" aria-label="章節內文" role="region" tabindex="0"></div>
         </div>
         <div class="controls">
           <button id="previous" type="button">上一段</button>
-          <button id="play" type="button" class="primary">開始朗讀</button>
           <button id="next" type="button">下一段</button>
-        </div>
-        <div class="preferences">
-          <label>語速 <select id="rate"><option value=".8">0.8×</option><option value="1" selected>1×</option><option value="1.15">1.15×</option><option value="1.3">1.3×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>
-          <label>即時朗讀聲音 <select id="voice"><option value="">自動</option></select></label>
         </div>
         <section class="background">
           <h2>鎖屏播放</h2>
@@ -91,13 +86,12 @@
           <p id="previewStatus" role="status"></p>
           <audio id="voicePreview" controls hidden aria-label="Google 聲音試聽"></audio>
           <div class="controls prepare">
-            <label>預備長度 <select id="length"><option value="1">約 1 分鐘</option><option value="5">約 5 分鐘</option><option value="15">約 15 分鐘</option><option value="30" selected>約 30 分鐘</option><option value="60">約 60 分鐘</option></select></label>
+            <label>預備長度 <select id="length"><option value="1">約 1 分鐘</option><option value="5">約 5 分鐘</option><option value="10" selected>約 10 分鐘</option><option value="15">約 15 分鐘</option><option value="30">約 30 分鐘</option><option value="60">約 60 分鐘</option></select></label>
             <button id="prepare" type="button">生成音檔</button>
           </div>
           <p id="audioStatus" role="status"></p>
           <p id="generationWakeStatus" class="wake-status" role="status"></p>
         </section>
-        <p id="playStatus" role="status"></p>
         <button id="syncNow" type="button">同步這本書</button>
         <p id="syncStatus" role="status"></p>
       </div>
