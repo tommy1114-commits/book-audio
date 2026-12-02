@@ -1,3 +1,5 @@
+const EPUB_SYNC_LIMIT = 10 * 1024 * 1024;
+const EPUB_ID = /^[a-f0-9]{64}$/;
 const TAB = "播放進度";
 const HEADER = ["檔案識別碼", "章節", "段落", "段內進度", "更新時間戳"];
 
@@ -23,12 +25,16 @@ function setup() {
   }
   tab.setFrozenRows(1);
   tab.getRange("A:A").setNumberFormat("@");
+  if (!properties.getProperty("EPUB_FOLDER_ID")) {
+    const folder = DriveApp.createFolder("聽書架 EPUB 同步");
+    properties.setProperty("EPUB_FOLDER_ID", folder.getId());
+  }
 }
 
 function doPost(event) {
   try {
     const raw = event?.postData?.contents || "";
-    if (!raw || raw.length > 8192) return answer({ ok: false, error: "請求格式錯誤。" });
+    if (!raw || raw.length > Math.ceil(EPUB_SYNC_LIMIT / 3) * 4 + 8192) return answer({ ok: false, error: "請求格式錯誤。" });
     const request = JSON.parse(raw);
     const { secret, id, position } = request;
     const properties = PropertiesService.getScriptProperties();
@@ -37,6 +43,13 @@ function doPost(event) {
     if (!key || !sameKey(key, secret)) {
       return answer({ ok: false, error: "同步密鑰錯誤，或同步服務尚未設定。" });
     }
+    if (["listEpubs", "getEpub", "putEpub"].includes(request.action)) {
+      return handleEpubSync(request, properties);
+    }
+    if (["audioList", "audioBookmark", "audioPut", "audioCommit", "audioGet", "audioPosition"].includes(request.action)) {
+      return handleAudioSync(request, properties);
+    }
+    if (raw.length > 8192) return answer({ ok: false, error: "請求格式錯誤。" });
     if (request.action === "voices" || request.action === "synthesize") return handleCloudVoice(request, properties);
     if (!spreadsheetId) return answer({ ok: false, error: "同步服務尚未設定。" });
     if (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id) || (position && !valid(position))) {
@@ -66,6 +79,141 @@ function doPost(event) {
     }
   } catch (error) {
     return answer({ ok: false, error: "無法讀寫試算表。請檢查部署設定後再試。" });
+  }
+}
+
+function handleEpubSync(request, properties) {
+  const folderId = properties.getProperty("EPUB_FOLDER_ID");
+  if (!folderId) return answer({ ok: false, error: "請先在 Apps Script 執行 setup，啟用 EPUB 同步。" });
+  try {
+    const folder = DriveApp.getFolderById(folderId);
+    if (request.action === "listEpubs") {
+      const files = folder.getFiles();
+      const ids = new Set();
+      while (files.hasNext()) {
+        const file = files.next();
+        const id = file.getName().replace(/\.epub$/, "");
+        if (EPUB_ID.test(id) && file.getSize() <= EPUB_SYNC_LIMIT) ids.add(id);
+      }
+      return answer({ ok: true, ids: [...ids] });
+    }
+    const { id } = request;
+    if (typeof id !== "string" || !EPUB_ID.test(id)) return answer({ ok: false, error: "EPUB 識別碼不正確。" });
+    const name = id + ".epub";
+    if (request.action === "getEpub") {
+      const files = folder.getFilesByName(name);
+      if (!files.hasNext()) return answer({ ok: false, error: "雲端找不到這本 EPUB。" });
+      const file = files.next();
+      if (file.getSize() > EPUB_SYNC_LIMIT) return answer({ ok: false, error: "EPUB 超過 10 MB 同步上限。" });
+      return answer({ ok: true, content: Utilities.base64Encode(file.getBlob().getBytes()) });
+    }
+    if (typeof request.content !== "string" || request.content.length > Math.ceil(EPUB_SYNC_LIMIT / 3) * 4) {
+      return answer({ ok: false, error: "EPUB 格式錯誤或超過 10 MB 同步上限。" });
+    }
+    const bytes = Utilities.base64Decode(request.content);
+    if (!bytes.length || bytes.length > EPUB_SYNC_LIMIT) return answer({ ok: false, error: "EPUB 檔案大小不符。" });
+    const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes)
+      .map(byte => (byte & 255).toString(16).padStart(2, "0")).join("");
+    if (digest !== id) return answer({ ok: false, error: "EPUB 內容驗證失敗。" });
+    const lock = LockService.getScriptLock();
+    lock.waitLock(5000);
+    try {
+      if (!folder.getFilesByName(name).hasNext()) folder.createFile(Utilities.newBlob(bytes, "application/epub+zip", name));
+    } finally {
+      lock.releaseLock();
+    }
+    return answer({ ok: true });
+  } catch {
+    return answer({ ok: false, error: "無法讀寫 EPUB 同步資料夾。請確認 Apps Script 的 Drive 授權。" });
+  }
+}
+
+function audioFile(folder, name) {
+  const files = folder.getFilesByName(name);
+  return files.hasNext() ? files.next() : null;
+}
+
+function readAudioJson(folder, name) {
+  const file = audioFile(folder, name);
+  return file ? JSON.parse(file.getBlob().getDataAsString()) : null;
+}
+
+function handleAudioSync(request, properties) {
+  const { action, bookId, id, index, parts, position } = request;
+  const clipId = /^[a-f0-9-]{36}$/;
+  const folderId = properties.getProperty("EPUB_FOLDER_ID");
+  if (!folderId) return answer({ ok: false, error: "請先執行 setup，啟用 Drive 同步。" });
+  if (!EPUB_ID.test(bookId || "") || (!["audioList", "audioBookmark"].includes(action) && !clipId.test(id || ""))) {
+    return answer({ ok: false, error: "音檔識別碼不正確。" });
+  }
+  const root = DriveApp.getFolderById(folderId);
+  const folderName = "audio-" + bookId;
+  const lock = LockService.getScriptLock();
+  const writing = ["audioPut", "audioCommit", "audioPosition"].includes(action);
+  if (writing) lock.waitLock(5000);
+  try {
+    const matches = root.getFoldersByName(folderName);
+    const folder = matches.hasNext() ? matches.next() : writing ? root.createFolder(folderName) : null;
+    if (action === "audioBookmark") {
+      return answer({ ok: true, position: folder && readAudioJson(folder, "position.json") });
+    }
+    if (action === "audioList") {
+      const clips = [];
+      if (folder) {
+        const files = folder.getFiles();
+        while (files.hasNext()) {
+          const file = files.next();
+          if (/^[a-f0-9-]{36}\.json$/.test(file.getName())) clips.push(JSON.parse(file.getBlob().getDataAsString()));
+        }
+      }
+      return answer({ ok: true, clips, position: folder && readAudioJson(folder, "position.json") });
+    }
+    if (action === "audioPosition") {
+      if (!Number.isFinite(position?.seconds) || position.seconds < 0 || position.seconds > 7200 ||
+          !Number.isSafeInteger(position.updatedAt) || position.updatedAt <= 0 || position.updatedAt > Date.now() + 300000) {
+        return answer({ ok: false, error: "音檔進度格式或裝置時間有誤。" });
+      }
+      const previous = readAudioJson(folder, "position.json");
+      if (!previous || position.updatedAt > previous.updatedAt) {
+        const text = JSON.stringify({ id, seconds: position.seconds, updatedAt: position.updatedAt });
+        const existing = audioFile(folder, "position.json");
+        if (existing) existing.setContent(text);
+        else folder.createFile("position.json", text, MimeType.PLAIN_TEXT);
+      }
+      return answer({ ok: true });
+    }
+    const manifest = folder && readAudioJson(folder, id + ".json");
+    if (action === "audioGet" || action === "audioPut") {
+      if (!Number.isInteger(index) || index < 0 || index >= 64) return answer({ ok: false, error: "音檔分段編號錯誤。" });
+      const name = id + "." + index;
+      if (action === "audioGet") {
+        const file = manifest && index < manifest.parts && audioFile(folder, name);
+        if (!file) return answer({ ok: false, error: "找不到雲端音檔分段。" });
+        return answer({ ok: true, content: Utilities.base64Encode(file.getBlob().getBytes()) });
+      }
+      const { content } = request;
+      if (typeof content !== "string" || content.length > Math.ceil(8 * 1024 * 1024 / 3) * 4) {
+        return answer({ ok: false, error: "音檔分段過大。" });
+      }
+      if (!manifest && !audioFile(folder, name)) {
+        folder.createFile(Utilities.newBlob(Utilities.base64Decode(content), "application/octet-stream", name));
+      }
+      return answer({ ok: true });
+    }
+    const { metadata } = request;
+    if (!Number.isInteger(parts) || parts < 1 || parts > 64 ||
+        typeof metadata !== "object" || metadata === null || !Array.isArray(metadata.cues) || JSON.stringify(metadata).length > 1000000) {
+      return answer({ ok: false, error: "音檔資料格式錯誤。" });
+    }
+    if (!manifest) {
+      for (let part = 0; part < parts; part++) {
+        if (!audioFile(folder, id + "." + part)) return answer({ ok: false, error: "音檔尚未完整上傳。" });
+      }
+      folder.createFile(id + ".json", JSON.stringify({ id, parts, metadata }), MimeType.PLAIN_TEXT);
+    }
+    return answer({ ok: true });
+  } finally {
+    if (writing) lock.releaseLock();
   }
 }
 

@@ -26,6 +26,8 @@
       <div class="heading"><h2>我的書架</h2><button id="import" class="primary" type="button">匯入 EPUB</button></div>
       <input id="file" type="file" accept=".epub,application/epub+zip" hidden>
       <ul id="books"></ul>
+      <button id="syncLibrary" type="button">同步書架</button>
+      <p id="librarySyncStatus" role="status"></p>
       <p id="libraryStatus" role="status"></p>
     </aside>
     <section class="panel studio" aria-label="播放器">
@@ -60,6 +62,7 @@
           </div>
           <p id="trackStatus" role="status"></p>
         </div>
+        <p id="trackSyncStatus" role="status"></p>
         <label class="chapter">章節 <select id="chapter"></select></label>
         <div class="excerpt">
           <div class="heading"><div id="position"></div><button id="findPosition" type="button">目前位置</button></div>
@@ -87,7 +90,7 @@
           <p id="previewStatus" role="status"></p>
           <audio id="voicePreview" controls hidden aria-label="Google 聲音試聽"></audio>
           <div class="controls prepare">
-            <label>預備長度 <select id="length"><option value="1">約 1 分鐘</option><option value="5">約 5 分鐘</option><option value="10">約 10 分鐘</option><option value="15">約 15 分鐘</option><option value="30" selected>約 30 分鐘</option><option value="60">約 60 分鐘</option></select></label>
+            <label>預備長度 <select id="length"><option value="1">約 1 分鐘</option><option value="5">約 5 分鐘</option><option value="15">約 15 分鐘</option><option value="30" selected>約 30 分鐘</option><option value="60">約 60 分鐘</option></select></label>
             <button id="prepare" type="button">生成音檔</button>
           </div>
           <p id="audioStatus" role="status"></p>
@@ -101,7 +104,7 @@
   <dialog id="dialog">
     <form id="syncForm">
       <h2>Google 試算表同步</h2>
-      <p>在每台裝置輸入同一組網址和同步密鑰，再匯入相同的 EPUB。</p>
+      <p>在每台裝置輸入同一組網址和同步密鑰，即可共用書架與播放進度。</p>
       <label>Apps Script 部署網址 <input id="endpoint" type="url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></label>
       <label>同步密鑰 <input id="secret" type="password" autocomplete="off"></label>
       <p id="configStatus" role="status"></p>

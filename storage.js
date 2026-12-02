@@ -1,19 +1,23 @@
 const database = new Promise((resolve, reject) => {
-  const request = indexedDB.open("listening-shelf", 2);
+  const request = indexedDB.open("listening-shelf", 3);
   request.onupgradeneeded = event => {
     if (event.oldVersion < 1) {
       request.result.createObjectStore("books", { keyPath: "id" });
       request.result.createObjectStore("audio", { keyPath: "id" });
     }
-    request.transaction.objectStore("audio").createIndex("bookId", "bookId");
+    if (event.oldVersion < 2) request.transaction.objectStore("audio").createIndex("bookId", "bookId");
+    if (event.oldVersion < 3) request.result.createObjectStore("pendingEpub", { keyPath: "id" });
   };
-  request.onsuccess = () => resolve(request.result);
+  request.onsuccess = () => {
+    request.result.onversionchange = () => request.result.close();
+    resolve(request.result);
+  };
   request.onerror = () => reject(request.error);
 });
 
 export async function storeRequest(store, method, ...args) {
   const db = await database;
-  const writing = method === "put";
+  const writing = method === "put" || method === "delete";
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(store, writing ? "readwrite" : "readonly");
     const records = transaction.objectStore(store);

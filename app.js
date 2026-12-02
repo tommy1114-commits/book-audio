@@ -1,4 +1,5 @@
 import { readEpub } from "./epub.js";
+import { EPUB_SYNC_LIMIT, libraryRequest, encodeEpub, decodeEpub, uploadAudio, downloadAudio } from "./library-sync.js";
 import { readLocal, storeRequest } from "./storage.js";
 import { renderTrack, trackPosition, trackVersion } from "./audio.js";
 import { fetchCloudVoices, synthesizeCloudBatch } from "./cloud-voice.js";
@@ -12,6 +13,14 @@ const positions = readLocal("positions", {});
 const voices = [];
 let config = readLocal("sync", {});
 let books = [];
+let libraryReady = false;
+let libraryQueue = Promise.resolve();
+let librarySyncing = false;
+let audioSyncQueue = Promise.resolve();
+let syncingAudioEntry;
+let pollingProgress = false;
+const PROGRESS_INTERVAL = 5000;
+let lastPushedTrackSecond = 0;
 let book;
 let position;
 let speaking = false;
@@ -19,6 +28,8 @@ let speechRun = 0;
 let track;
 let tracks = new Map();
 let audioActive = false;
+let awaitingTrackResume = false;
+let lastStoredTrackSecond = -1;
 let objectUrl;
 let generation;
 let syncTimer;
@@ -101,7 +112,7 @@ function remember(next, immediate = false) {
     syncTimer = setTimeout(() => {
       syncTimer = undefined;
       if (book) void syncBook(book);
-    }, 20000);
+    }, PROGRESS_INTERVAL);
   }
 }
 
@@ -214,12 +225,16 @@ function populateVoices() {
 }
 
 function pauseAudio() {
-  if (audioActive && !audio.paused) saveAudio(true);
+  if (audioActive && !audio.paused) {
+    saveAudio(true);
+    publishTrackPosition(audio.currentTime, true);
+  }
   audioActive = false;
   audio.pause();
 }
 
 function releaseTrack() {
+  saveTrackProgress(true);
   pauseAudio();
   track = undefined;
   audio.removeAttribute("src");
@@ -243,11 +258,15 @@ function describeTrack(prepared) {
 function attachTrack(prepared) {
   releaseTrack();
   track = prepared;
+  awaitingTrackResume = true;
+  lastStoredTrackSecond = -1;
+  saveAudioPreference("selectedTrack:" + book.id, track.id);
   lastSavedSecond = 0;
   objectUrl = URL.createObjectURL(track.blob);
   audio.src = objectUrl;
   applyTrackSpeed();
   set("trackStatus", "");
+  lastPushedTrackSecond = audio.currentTime || 0;
   updateTrackControls();
   $("savedTracks").value = track.id;
   set("trackDetails", describeTrack(track));
@@ -262,7 +281,10 @@ function showTracks() {
     return new Option(date + "第 " + (first.section + 1) + " 章 · 第 " + (first.chunk + 1) + " 段起", prepared.id);
   }));
   if (track) $("savedTracks").value = track.id;
-  else if (available.length) attachTrack(available[0]);
+  else if (available.length) {
+    const selected = tracks.get(readLocal("selectedTrack:" + book.id, ""));
+    attachTrack(selected || available[0]);
+  }
 }
 
 $("savedTracks").onchange = () => attachTrack(tracks.get($("savedTracks").value));
@@ -284,7 +306,7 @@ async function openBook(entry) {
   set("title", entry.title);
   set("author", entry.author);
   clearCloudVoices();
-  for (const id of ["playStatus", "syncStatus", "audioStatus"]) set(id, "");
+  for (const id of ["playStatus", "syncStatus", "audioStatus", "trackSyncStatus"]) set(id, "");
   $("chapter").replaceChildren(...entry.sections.map((section, index) => new Option(section.title, index)));
   display();
   library();
@@ -299,6 +321,7 @@ async function openBook(entry) {
       if (prepared?.version === trackVersion() && !tracks.has(prepared.id)) tracks.set(prepared.id, prepared);
     }
     showTracks();
+    void syncAudio(entry);
   } catch {
     if (book === entry && !track && !generation) set("audioStatus", "無法讀取已儲存的音檔。");
   }
@@ -320,6 +343,194 @@ function saveAudio(force = false) {
   remember(trackPosition(track, audio.currentTime), force);
 }
 
+function syncLibrary(manual = false) {
+  const credentials = config;
+  if (!libraryReady || !credentials.endpoint) {
+    if (manual) set("librarySyncStatus", "請先完成同步設定。");
+    return;
+  }
+  const operation = async () => {
+    if (credentials !== config) return;
+    librarySyncing = true;
+    $("syncLibrary").disabled = true;
+    set("librarySyncStatus", "正在同步書架…");
+    try {
+      const { ids } = await libraryRequest(credentials, "listEpubs");
+      if (credentials !== config) return;
+      if (!Array.isArray(ids) || ids.some(id => typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id))) {
+        throw new Error("雲端書目格式不正確。");
+      }
+      const remote = new Set(ids);
+      const pending = await storeRequest("pendingEpub", "getAll");
+      let failures = 0;
+      for (const { id, file } of pending) {
+        if (credentials !== config) return;
+        try {
+          if (!remote.has(id)) {
+            const content = await encodeEpub(file);
+            if (credentials !== config) return;
+            await libraryRequest(credentials, "putEpub", { id, content });
+          }
+          if (credentials !== config) return;
+          await storeRequest("pendingEpub", "delete", id);
+        } catch { failures++; }
+      }
+      let added = 0;
+      for (const id of remote) {
+        if (credentials !== config) return;
+        if (books.some(entry => entry.id === id)) continue;
+        try {
+          const { content } = await libraryRequest(credentials, "getEpub", { id });
+          if (credentials !== config) return;
+          const imported = await readEpub(decodeEpub(id, content));
+          if (credentials !== config) return;
+          if (imported.id !== id) throw new Error("EPUB 內容驗證失敗。");
+          await storeRequest("books", "put", imported);
+          if (books.some(entry => entry.id === id)) continue;
+          books.push(imported);
+          added++;
+          library();
+          if (!book) void openBook(imported);
+        } catch { failures++; }
+      }
+      if (credentials !== config) return;
+      const summary = added ? "已下載 " + added + " 本書。" : "書架已同步。";
+      set("librarySyncStatus", failures ? "有 " + failures + " 本書尚未同步，可再試一次。" : summary);
+    } catch (error) {
+      if (credentials === config) set("librarySyncStatus", "書架同步未完成。 " + error.message);
+    } finally {
+      librarySyncing = false;
+      $("syncLibrary").disabled = false;
+    }
+  };
+  libraryQueue = libraryQueue.then(operation, operation);
+  return libraryQueue;
+}
+
+$("syncLibrary").onclick = () => {
+  void syncLibrary(true);
+  void syncAudio(book);
+};
+
+function validCloudClip(entry, item) {
+  return typeof item?.id === "string" && /^[a-f0-9-]{36}$/.test(item.id) &&
+    Number.isInteger(item.parts) && item.parts > 0 && item.parts <= 64 &&
+    item.metadata?.version === trackVersion() &&
+    Array.isArray(item.metadata.cues) && item.metadata.cues.length > 0 &&
+    item.metadata.cues.every(cue => Number.isInteger(cue?.section) && Number.isInteger(cue.chunk) &&
+      entry.sections[cue.section]?.chunks[cue.chunk] &&
+      Number.isFinite(cue.seconds) && cue.seconds >= 0 && Number.isFinite(cue.duration) && cue.duration > 0) &&
+    Number.isInteger(item.metadata.next?.section) && item.metadata.next.section >= 0 &&
+    (item.metadata.next.section === entry.sections.length ||
+      Boolean(entry.sections[item.metadata.next.section]?.chunks[item.metadata.next.chunk]));
+}
+
+function syncAudio(entry) {
+  const credentials = config;
+  if (!entry || !credentials.endpoint) return;
+  const operation = async () => {
+    if (book !== entry || config !== credentials) return;
+    syncingAudioEntry = entry;
+    try {
+      const { clips, position: remote } = await libraryRequest(credentials, "audioList", { bookId: entry.id });
+      if (book !== entry || config !== credentials) return;
+      if (!Array.isArray(clips)) throw new Error("雲端音檔清單格式不正確。");
+      const remoteIds = new Set(clips.map(item => item?.id));
+      const available = clips.filter(item => validCloudClip(entry, item));
+      available.sort((a, b) => Number(b.id === remote?.id) - Number(a.id === remote?.id));
+      for (const item of available) {
+        if (book !== entry || config !== credentials) return;
+        if (tracks.has(item.id)) continue;
+        set("trackSyncStatus", "正在下載雲端音檔…");
+        const downloaded = await downloadAudio(credentials, entry.id, item);
+        await storeRequest("audio", "put", downloaded);
+        if (book !== entry || config !== credentials) return;
+        if (!tracks.has(item.id)) tracks.set(item.id, downloaded);
+        showTracks();
+        applyCloudTrackPosition(entry, remote);
+      }
+      applyCloudTrackPosition(entry, remote);
+      const local = readLocal("cloudTrackPosition:" + entry.id, null);
+      if (local && local.updatedAt > (remote?.updatedAt || 0)) {
+        await libraryRequest(credentials, "audioPosition", { bookId: entry.id, id: local.id, position: local });
+      }
+      for (const prepared of tracks.values()) {
+        if (book !== entry || config !== credentials) return;
+        if (!prepared.bookId || remoteIds.has(prepared.id)) continue;
+        set("trackSyncStatus", "正在上傳音檔，完成後即可在其他裝置接續播放…");
+        await uploadAudio(credentials, prepared);
+      }
+      if (book === entry && config === credentials && tracks.size) set("trackSyncStatus", "音檔已同步。");
+    } catch (error) {
+      if (book === entry && config === credentials) set("trackSyncStatus", "音檔同步未完成。 " + error.message);
+    } finally {
+      syncingAudioEntry = undefined;
+    }
+  };
+  audioSyncQueue = audioSyncQueue.then(operation, operation);
+  return audioSyncQueue;
+}
+
+async function refreshPlaybackProgress() {
+  const entry = book;
+  const credentials = config;
+  if (!entry || !credentials.endpoint || document.hidden || pollingProgress) return;
+  pollingProgress = true;
+  try {
+    const textProgress = syncBook(entry);
+    try {
+      if (syncingAudioEntry !== entry) {
+        const { position: remote } = await libraryRequest(credentials, "audioBookmark", { bookId: entry.id });
+        if (book === entry && config === credentials) {
+          const local = readLocal("cloudTrackPosition:" + entry.id, null);
+          if (local && local.updatedAt > (remote?.updatedAt || 0)) {
+            await libraryRequest(credentials, "audioPosition", { bookId: entry.id, id: local.id, position: local });
+          } else if (remote && !tracks.has(remote.id)) {
+            await syncAudio(entry);
+          } else {
+            applyCloudTrackPosition(entry, remote);
+          }
+        }
+      }
+    } catch {
+      // A later refresh retries without interrupting playback.
+    } finally {
+      await textProgress;
+    }
+  } finally {
+    pollingProgress = false;
+  }
+}
+
+function applyCloudTrackPosition(entry, remote) {
+  if (remote === null || !tracks.has(remote?.id) || !audio.paused || speaking ||
+      !Number.isFinite(remote.seconds) || remote.seconds < 0 || !Number.isSafeInteger(remote.updatedAt)) return;
+  const key = "cloudTrackPosition:" + entry.id;
+  if (remote.updatedAt <= (readLocal(key, null)?.updatedAt || 0)) return;
+  saveAudioPreference(key, remote);
+  saveAudioPreference("trackProgress:" + remote.id, remote.seconds);
+  const selected = tracks.get(remote.id);
+  if (track !== selected) attachTrack(selected);
+  else {
+    awaitingTrackResume = true;
+    restoreTrackProgress();
+  }
+}
+
+function publishTrackPosition(seconds = audio.currentTime, keepalive = false) {
+  if (!book || !track?.bookId || awaitingTrackResume || !Number.isFinite(seconds)) return;
+  const key = "cloudTrackPosition:" + book.id;
+  const previous = readLocal(key, null);
+  if (previous?.id === track.id && previous.seconds === seconds) return;
+  const position = { id: track.id, seconds, updatedAt: Math.max(Date.now(), (previous?.updatedAt || 0) + 1) };
+  lastPushedTrackSecond = seconds;
+  saveAudioPreference(key, position);
+  if (config.endpoint) {
+    void libraryRequest(config, "audioPosition", { bookId: book.id, id: track.id, position }, keepalive)
+      .catch(() => { /* The next audio sync retries the locally stored position. */ });
+  }
+}
+
 $("import").onclick = () => $("file").click();
 $("file").onchange = async () => {
   const [file] = $("file").files;
@@ -332,6 +543,17 @@ $("file").onchange = async () => {
     if (!books.some(entry => entry.id === imported.id)) books.unshift(imported);
     await openBook(books.find(entry => entry.id === imported.id));
     set("libraryStatus", "已匯入「" + imported.title + "」。");
+    if (file.size > EPUB_SYNC_LIMIT) {
+      set("libraryStatus", "已匯入本機。此 EPUB 超過 10 MB 的跨裝置同步上限。");
+    } else {
+      try {
+        await storeRequest("pendingEpub", "put", { id: imported.id, file });
+        if (config.endpoint) void syncLibrary();
+        else set("librarySyncStatus", "EPUB 等待上傳。完成同步設定後會自動同步。");
+      } catch {
+        set("librarySyncStatus", "無法保留待上傳檔案。請在同步設定完成後重新匯入。");
+      }
+    }
   } catch (error) {
     set("libraryStatus", "匯入失敗。 " + (error.message || error));
   } finally {
@@ -350,7 +572,10 @@ $("play").onclick = () => {
   if (speaking) {
     stopSpeech();
     void syncBook(book);
-  } else speak();
+  } else {
+    speak();
+    if (speaking) void syncBook(book);
+  }
 };
 $("rate").onchange = () => {
   if (speaking) { stopSpeech(); speak(); }
@@ -465,6 +690,43 @@ voicePreview.onerror = () => {
     set("previewStatus", "無法播放試聽音檔，請再試一次。");
   }
 };
+function prepareCompletionSound() {
+  const AudioContext = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContext) return () => {};
+  let context;
+  try {
+    context = new AudioContext();
+    void context.resume().catch(() => {});
+  } catch {
+    if (context) void context.close().catch(() => {});
+    return () => {};
+  }
+  return completed => {
+    if (!completed || context.state !== "running") {
+      void context.close().catch(() => {});
+      return;
+    }
+    const start = context.currentTime + .02;
+    try {
+      for (const [index, frequency] of [660, 880].entries()) {
+        const note = context.createOscillator();
+        const volume = context.createGain();
+        const begin = start + index * .15;
+        note.frequency.value = frequency;
+        volume.gain.setValueAtTime(0, begin);
+        volume.gain.linearRampToValueAtTime(.08, begin + .025);
+        volume.gain.exponentialRampToValueAtTime(.001, begin + .14);
+        note.connect(volume).connect(context.destination);
+        if (index === 1) note.onended = () => { void context.close().catch(() => {}); };
+        note.start(begin);
+        note.stop(begin + .15);
+      }
+    } catch {
+      void context.close().catch(() => {});
+    }
+  };
+}
+
 $("prepare").onclick = async () => {
   if (generation) {
     generation.abort();
@@ -473,6 +735,8 @@ $("prepare").onclick = async () => {
   }
   const entry = book;
   const voice = cloudVoices.find(voice => voice.name === $("audioVoice").value);
+  const completionSound = voice ? prepareCompletionSound() : undefined;
+  let completed = false;
   const credentials = config;
   clearVoicePreview();
   pauseAudio();
@@ -480,11 +744,7 @@ $("prepare").onclick = async () => {
   const controller = new AbortController();
   generation = controller;
   set("prepare", "取消生成");
-  let wakeLock;
   try {
-    if (navigator.wakeLock) {
-      wakeLock = await navigator.wakeLock.request("screen").catch(() => undefined);
-    }
     const prepared = await renderTrack(entry, position, Number($("length").value), controller.signal, message => {
       if (!controller.signal.aborted) set("audioStatus", message);
     }, voice ? {
@@ -501,18 +761,44 @@ $("prepare").onclick = async () => {
       showTracks();
       if (!keepPlaying && track !== prepared) attachTrack(prepared);
       set("audioStatus", "音檔已就緒，可以從已生成的音檔清單播放。");
+      completed = true;
+      completionSound?.(true);
     }
     await storeRequest("audio", "put", prepared).catch(() => {
       if (entry === book) set("audioStatus", "音檔可在這次工作階段播放。瀏覽器空間不足，無法保留快取。");
     });
+    void syncAudio(entry);
   } catch (error) {
     if (entry === book) set("audioStatus", controller.signal.aborted ? "已取消生成。" : "無法生成音檔。 " + error.message);
   } finally {
-    await wakeLock?.release().catch(() => {});
+    if (!completed) completionSound?.(false);
     generation = undefined;
     set("prepare", "生成音檔");
   }
 };
+
+function saveAudioPreference(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); }
+  catch { /* Playback remains available when browser storage is full. */ }
+}
+
+function saveTrackProgress(force = false) {
+  if (!track || awaitingTrackResume || !audio.readyState || audio.ended || !Number.isFinite(audio.currentTime)) return;
+  const second = Math.floor(audio.currentTime);
+  if (!force && second === lastStoredTrackSecond) return;
+  lastStoredTrackSecond = second;
+  saveAudioPreference("trackProgress:" + track.id, audio.currentTime);
+}
+
+function restoreTrackProgress() {
+  if (track && awaitingTrackResume && Number.isFinite(audio.duration)) {
+    const saved = readLocal("trackProgress:" + track.id, 0);
+    if (Number.isFinite(saved) && saved >= 0 && saved < audio.duration) audio.currentTime = saved;
+    lastPushedTrackSecond = audio.currentTime;
+    awaitingTrackResume = false;
+  }
+  updateTrackControls();
+}
 
 function timeLabel(seconds) {
   const whole = Math.floor(seconds);
@@ -560,7 +846,7 @@ $("trackPlay").onclick = async () => {
 trackSeek.oninput = () => { audio.currentTime = Number(trackSeek.value); };
 $("trackBack").onclick = () => { audio.currentTime = Math.max(0, audio.currentTime - 10); };
 $("trackForward").onclick = () => { audio.currentTime = Math.min(audio.duration, audio.currentTime + 10); };
-audio.onloadedmetadata = updateTrackControls;
+audio.onloadedmetadata = restoreTrackProgress;
 audio.ondurationchange = updateTrackControls;
 
 audio.onplay = () => {
@@ -569,6 +855,7 @@ audio.onplay = () => {
   audioActive = true;
   stopSpeech();
   saveAudio(true);
+  publishTrackPosition(audio.currentTime, true);
   if (navigator.audioSession) {
     try { navigator.audioSession.type = "playback"; } catch { /* Browser default is still usable. */ }
   }
@@ -578,18 +865,28 @@ audio.onplay = () => {
 };
 audio.ontimeupdate = () => {
   updateTrackControls();
-  if (!audio.paused) saveAudio();
+  if (!audio.paused) {
+    saveTrackProgress();
+    saveAudio();
+    if (Math.abs(audio.currentTime - lastPushedTrackSecond) >= PROGRESS_INTERVAL / 1000) publishTrackPosition();
+  }
 };
 audio.onpause = () => {
   updateTrackControls();
   if (!audio.paused) return;
+  saveTrackProgress(true);
+  if (audioActive) publishTrackPosition(audio.currentTime, true);
   saveAudio(true);
   audioActive = false;
 };
 audio.onseeking = () => { if (!audio.paused) saveAudio(true); };
+audio.onseeked = () => saveTrackProgress(true);
 audio.onended = () => {
   updateTrackControls();
   if (!track) return;
+  saveAudioPreference("trackProgress:" + track.id, 0);
+  publishTrackPosition(0, true);
+  audioActive = false;
   if (track.next.section < book.sections.length) {
     const next = track.next;
     remember(next, true);
@@ -621,21 +918,48 @@ $("syncForm").onsubmit = event => {
   clearCloudVoices();
   localStorage.setItem("sync", JSON.stringify(config));
   $("dialog").close();
+  if (endpoint) void syncLibrary();
+  else set("librarySyncStatus", "已停用書架同步。");
   if (book) {
     set("syncStatus", endpoint ? "同步中…" : "已停用同步。");
-    if (endpoint) void syncBook(book);
+    if (endpoint) {
+      void syncBook(book);
+      void syncAudio(book);
+    }
   }
 };
 $("syncNow").onclick = () => {
   if (!audio.paused) saveAudio(true);
   void syncBook(book, true);
+  void syncAudio(book);
 };
+window.addEventListener("pagehide", () => {
+  saveTrackProgress(true);
+  if (audioActive && !audio.ended) publishTrackPosition(audio.currentTime, true);
+});
 document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    saveTrackProgress(true);
+    if (audioActive && !audio.ended) publishTrackPosition(audio.currentTime, true);
+  }
+  else void syncAudio(book);
+  if (!document.hidden && !librarySyncing) void syncLibrary();
   if (!book) return;
   if (!audio.paused) saveAudio(true);
   void syncBook(book);
 });
-window.addEventListener("online", () => { if (book) void syncBook(book); });
+window.addEventListener("online", () => {
+  if (!librarySyncing) void syncLibrary();
+  void syncAudio(book);
+  if (book) void syncBook(book);
+});
+setInterval(() => {
+  if (!document.hidden && !librarySyncing) {
+    void syncLibrary();
+    void syncAudio(book);
+  }
+}, 60000);
+setInterval(() => void refreshPlaybackProgress(), PROGRESS_INTERVAL);
 
 populateVoices();
 speech?.addEventListener("voiceschanged", populateVoices);
@@ -644,6 +968,8 @@ try {
   library();
   const selected = books.find(entry => entry.id === localStorage.getItem("selected")) || books[0];
   if (selected) void openBook(selected);
+  libraryReady = true;
+  void syncLibrary();
 } catch (error) {
   set("libraryStatus", "無法開啟本機書架。 " + error.message);
 }
