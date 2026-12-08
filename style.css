@@ -454,7 +454,11 @@ summary { min-block-size: 2.75rem; padding: .7rem .15rem; font-weight: 750; curs
 .mini-copy strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .mini-copy progress { block-size: .29rem; max-inline-size: 15rem; }
 #miniElapsed { font-size: .8rem; color: var(--subtle); font-variant-numeric: tabular-nums; }
-#miniForward { padding-inline: .55rem; }
+.mini-skip {
+  inline-size: max(var(--playback-target-size), 2.85rem);
+  padding-inline: .2rem;
+  font-variant-numeric: tabular-nums;
+}
 dialog {
   max-inline-size: min(28rem, calc(100% - 2rem));
   max-block-size: calc(100% - 2rem);

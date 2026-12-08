@@ -131,6 +131,7 @@ $("featureAction").onclick = () => {
 $("miniOpen").onclick = $("generationPlayer").onclick = () => showView("player");
 $("playerRead").onclick = showReadingText;
 $("bookGenerate").onclick = $("playerGenerate").onclick = showGenerationOptions;
+$("miniBack").onclick = () => $("trackBack").click();
 $("miniPlay").onclick = () => $("trackPlay").click();
 $("miniForward").onclick = () => $("trackForward").click();
 document.body.dataset.view = "shelf";
@@ -1287,7 +1288,7 @@ function updateTrackControls() {
     $(id).dataset.playing = String(playing);
     $(id).setAttribute("aria-label", playing ? "暫停" : "播放");
   }
-  $("miniForward").disabled = !duration;
+  $("miniBack").disabled = $("miniForward").disabled = !duration;
   const progress = duration ? Math.floor(elapsed * 100 / duration) : 0;
   trackSeek.style.setProperty("--progress", progress + "%");
   $("featureProgress").value = $("miniProgress").value = progress;
