@@ -47,7 +47,7 @@ const set = (id, text) => {
   if (target.textContent !== text) target.textContent = text;
   if (id === "trackStatus") $("readingTrackStatus").textContent = text;
 };
-const localOnlyStatus = "雲端同步未開啟。書籍與進度會保存在這台裝置。";
+const localOnlyStatus = "此 App 尚未設定雲端同步。若其他裝置已有書籍，請在這裡填入同一組部署網址和同步密鑰。";
 const views = { shelf: $("shelfView"), reader: $("reader"), player: $("playerView") };
 let currentView = "shelf";
 
@@ -459,6 +459,7 @@ function syncLibrary(manual = false) {
             await libraryRequest(credentials, "putEpub", { id, content });
           }
           if (credentials !== config) return;
+          remote.add(id);
           await storeRequest("pendingEpub", "delete", id);
         } catch { failures++; }
       }
@@ -481,8 +482,15 @@ function syncLibrary(manual = false) {
         } catch { failures++; }
       }
       if (credentials !== config) return;
-      const summary = added ? "雲端書架已同步，下載了 " + added + " 本書。" : "雲端書架已同步。";
-      set("librarySyncStatus", failures ? "有 " + failures + " 本書尚未完成雲端同步，可點「同步書架」重試。" : summary);
+      if (failures) {
+        set("librarySyncStatus", "有 " + failures + " 本書尚未完成雲端同步，可點「同步書架」重試。");
+      } else if (!remote.size) {
+        set("librarySyncStatus", books.length
+          ? "已連上雲端，但雲端書架目前沒有書。舊版匯入的書，可用 10 MB 以內的原 EPUB 重新匯入一次。"
+          : "已連上雲端，但雲端書架目前沒有書。請在原本有書的裝置使用同一組設定，再點「同步書架」。");
+      } else {
+        set("librarySyncStatus", added ? "雲端書架已同步，下載了 " + added + " 本書。" : "雲端書架已同步。");
+      }
     } catch (error) {
       if (credentials === config) {
         set("librarySyncStatus", navigator.onLine
@@ -498,7 +506,15 @@ function syncLibrary(manual = false) {
   return libraryQueue;
 }
 
+function updateLibrarySyncButton() {
+  set("syncLibrary", config.endpoint ? "同步書架" : "設定跨裝置同步");
+}
+
 $("syncLibrary").onclick = () => {
+  if (!config.endpoint) {
+    showSyncSettings();
+    return;
+  }
   void syncLibrary(true);
   void syncAudio(book);
 };
@@ -1073,12 +1089,15 @@ audio.onended = () => {
 };
 audio.onerror = () => { if (track) set("trackStatus", "瀏覽器無法開啟這段音檔，請重新生成。"); };
 
-$("settings").onclick = () => {
+function showSyncSettings() {
   $("endpoint").value = config.endpoint || "";
   $("secret").value = config.secret || "";
   set("configStatus", "");
   $("dialog").showModal();
-};
+}
+
+$("settings").onclick = showSyncSettings;
+updateLibrarySyncButton();
 $("closeSettings").onclick = () => $("dialog").close();
 $("syncForm").onsubmit = event => {
   event.preventDefault();
@@ -1089,6 +1108,7 @@ $("syncForm").onsubmit = event => {
     return;
   }
   config = { endpoint, secret };
+  updateLibrarySyncButton();
   showTrackSyncStatus("");
   clearCloudVoices();
   localStorage.setItem("sync", JSON.stringify(config));

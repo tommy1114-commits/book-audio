@@ -42,4 +42,6 @@ Google Cloud 權限由 Apps Script 在伺服端取得。網站只使用原本的
 
 把「直接上傳github」資料夾內的檔案放到儲存庫根目錄。到儲存庫的 **Settings → Pages**，選 **Deploy from a branch**、`main`、`/(root)` 後儲存。網站不需編譯，依賴 CDN 提供的 EPUB 解壓縮和語音模型模組。
 
+部署完成後，電腦與手機使用同一個 GitHub Pages 網址。在兩邊開啟「同步設定」，確認顯示相同版本。這次的上傳版本為 `2026.12.08.1`。若要在兩台裝置共用書籍與進度，請在各自的瀏覽器或主畫面 App 填入同一組 Apps Script 部署網址與同步密鑰。
+
 本機可用 `npx serve .` 開啟，或從 HTTPS 的 GitHub Pages 網址使用。請匯入自己的 EPUB 測試。
