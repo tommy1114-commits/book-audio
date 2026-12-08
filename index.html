@@ -2,10 +2,13 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" content="#f5f7f4">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#eff0f9">
   <meta name="description" content="匯入 EPUB，朗讀並同步播放進度。">
   <title>聽書架</title>
+  <link rel="icon" type="image/png" sizes="64x64" href="./icons/brand-64.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-180.png">
+  <link rel="manifest" href="./manifest.webmanifest">
   <link rel="stylesheet" href="./style.css">
   <script type="importmap">
     {"imports":{
@@ -16,95 +19,152 @@
   </script>
   <script type="module" src="./app.js"></script>
 </head>
-<body>
-  <header class="header">
-    <div class="brand"><span class="mark" aria-hidden="true">◖◗</span> 聽書架</div>
-    <button id="settings" type="button">同步設定</button>
-  </header>
-  <main>
-    <aside class="panel library">
-      <div class="heading"><h2>我的書架</h2><button id="import" class="primary" type="button">匯入 EPUB</button></div>
-      <input id="file" type="file" accept=".epub,application/epub+zip" hidden>
-      <ul id="books"></ul>
-      <button id="syncLibrary" type="button">同步書架</button>
-      <p id="librarySyncStatus" role="status"></p>
-      <p id="libraryStatus" role="status"></p>
-    </aside>
-    <section class="panel studio" aria-label="播放器">
-      <div id="empty">
-        <h1>把書變成聲音</h1>
-        <p>從書架匯入一本含文字的 EPUB，即可閱讀或生成音檔。</p>
-      </div>
-      <div id="reader" hidden>
-        <h1 id="title"></h1>
-        <p id="author" class="author"></p>
-        <p id="trackSyncStatus" role="status"></p>
-        <p id="uploadWakeStatus" class="wake-status" role="status"></p>
-        <div id="savedAudio" class="saved-audio" hidden>
-          <label for="savedTracks">已生成的音檔</label>
-          <select id="savedTracks"></select>
-          <p id="trackDetails"></p>
-          <audio id="audio" preload="metadata" hidden></audio>
-          <div class="track-transport">
-            <input id="trackSeek" type="range" min="0" max="1" step="any" value="0" aria-label="音檔播放進度" disabled>
-            <div class="track-times" aria-hidden="true"><span id="trackElapsed">0:00</span><span id="trackTotal">0:00</span></div>
-            <div class="track-actions">
-              <div class="track-buttons">
-                <button id="trackBack" type="button" aria-label="倒退 10 秒" disabled>−10 秒</button>
-                <button id="trackPlay" class="primary" type="button">播放</button>
-                <button id="trackForward" type="button" aria-label="快轉 10 秒" disabled>＋10 秒</button>
-              </div>
-              <label class="track-speed">倍速
-                <select id="trackSpeed">
-                  <option value="1">1×</option><option value="1.25">1.25×</option>
-                  <option value="1.5">1.5×</option><option value="1.75">1.75×</option><option value="2">2×</option>
-                </select>
-              </label>
-            </div>
+<body data-view="shelf">
+  <div class="shell">
+    <header class="header">
+      <button id="backToShelf" class="plain nav-back" type="button" hidden><span class="icon chevron" aria-hidden="true"></span>書架</button>
+      <p id="viewLabel" class="wordmark">
+        <img class="wordmark-icon" src="./icons/brand-64.png" width="64" height="64" alt="">
+        <span id="viewLabelText">聽書架</span>
+      </p>
+      <button id="settings" class="mint" type="button">同步設定</button>
+      <label id="chapterNav" class="chapter-nav" hidden><span>章節</span><select id="chapter" aria-label="選擇章節"></select></label>
+    </header>
+
+    <main>
+      <section id="shelfView" aria-labelledby="shelfHeading">
+        <div id="empty" class="feature empty-feature">
+          <div class="feature-copy">
+            <h1 tabindex="-1">把書變成聲音</h1>
+            <p>匯入含文字的 EPUB，開始讀或聽。</p>
+            <button id="emptyImport" class="primary" type="button">匯入 EPUB</button>
           </div>
-          <p id="trackStatus" role="status"></p>
+          <img class="feature-art" src="./listening-art.webp" alt="" width="640" height="640">
         </div>
-        <label class="chapter">章節 <select id="chapter"></select></label>
-        <div class="excerpt">
-          <div class="heading"><div id="position"></div><button id="findPosition" type="button">目前位置</button></div>
-          <p class="reading-hint">點選內文可選擇段落。播放音檔時，可點選音檔涵蓋的段落跳播。</p>
-          <div id="chapterText" aria-label="章節內文" role="region" tabindex="0"></div>
+        <div id="bookFeature" class="feature" hidden>
+          <div class="feature-copy">
+            <p id="featureLabel" class="feature-label">目前書籍</p>
+            <h1 id="featureTitle" tabindex="-1"></h1>
+            <p id="featureChapter" class="feature-chapter"></p>
+            <div id="featureProgressLine" class="feature-progress" hidden>
+              <progress id="featureProgress" max="100" value="0" aria-label="音檔播放進度"></progress>
+              <span id="featurePercent" aria-hidden="true">0%</span>
+            </div>
+            <button id="featureAction" class="primary" type="button">生成音檔</button>
+            <button id="featureRead" class="plain" type="button">閱讀內文</button>
+          </div>
+          <img class="feature-art" src="./listening-art.webp" alt="" width="640" height="640">
         </div>
-        <div class="controls">
-          <button id="previous" type="button">上一段</button>
-          <button id="next" type="button">下一段</button>
+        <div class="shelf-heading">
+          <h2 id="shelfHeading">我的書架</h2>
+          <button id="import" class="mint" type="button"><span aria-hidden="true">＋</span> 匯入 EPUB</button>
+          <input id="file" type="file" accept=".epub,application/epub+zip" hidden>
         </div>
-        <section class="background">
-          <h2>鎖屏播放</h2>
-          <p>先生成一段連續音檔，按播放器的播放鍵後再鎖屏。生成時請保持網頁開啟。</p>
+        <ul id="books"></ul>
+        <div class="shelf-status">
+          <button id="syncLibrary" class="plain" type="button">同步書架</button>
+          <p id="libraryStatus" class="sync-feedback" role="status"></p>
+          <p id="librarySyncStatus" class="sync-feedback" role="status"></p>
+        </div>
+      </section>
+
+      <section id="reader" class="reader" aria-labelledby="readingChapter" hidden>
+        <article class="reading-page">
+          <p id="title" class="book-title"></p>
+          <h1 id="readingChapter" tabindex="-1"></h1>
+          <p id="author" class="author"></p>
+          <div class="reading-tools">
+            <p id="position"></p>
+            <button id="findPosition" class="soft" type="button">目前位置</button>
+          </div>
+          <p id="readingTrackStatus" role="status"></p>
+          <p id="chapterKeys" class="chapter-keys">鍵盤可用 ↑／↓ 瀏覽段落，按 Enter 選取，按 Tab 離開。</p>
+          <div id="chapterText" aria-label="章節內文" aria-describedby="chapterKeys" role="region"></div>
+          <div class="paragraph-controls">
+            <button id="previous" class="soft" type="button">上一段</button>
+            <button id="next" class="soft" type="button">下一段</button>
+          </div>
+        </article>
+        <details id="generationOptions" class="settings-panel">
+          <summary>生成音檔</summary>
+          <p>生成連續音檔後即可播放。生成時請保持網頁開啟。</p>
           <div class="preferences">
             <label>音檔語音 <select id="audioVoice"><option value="">裝置語音</option></select></label>
-            <button id="loadCloudVoices" type="button">載入 Google 聲音</button>
-            <button id="previewVoice" type="button" disabled>試聽</button>
+            <button id="loadCloudVoices" class="soft" type="button">載入 Google 聲音</button>
+            <button id="previewVoice" class="soft" type="button" disabled>試聽</button>
           </div>
           <p id="cloudStatus" role="status"></p>
           <p id="previewStatus" role="status"></p>
           <audio id="voicePreview" controls hidden aria-label="Google 聲音試聽"></audio>
-          <div class="controls prepare">
+          <div class="preferences">
             <label>預備長度 <select id="length"><option value="1">約 1 分鐘</option><option value="5">約 5 分鐘</option><option value="10" selected>約 10 分鐘</option><option value="15">約 15 分鐘</option><option value="30">約 30 分鐘</option><option value="60">約 60 分鐘</option></select></label>
-            <button id="prepare" type="button">生成音檔</button>
+            <button id="prepare" class="primary" type="button">生成音檔</button>
           </div>
           <p id="audioStatus" role="status"></p>
-          <p id="generationWakeStatus" class="wake-status" role="status"></p>
-        </section>
-        <button id="syncNow" type="button">同步這本書</button>
-        <p id="syncStatus" role="status"></p>
+          <p id="generationWakeStatus" role="status"></p>
+          <button id="generationPlayer" class="soft" type="button" hidden>開啟播放器</button>
+        </details>
+        <div class="reader-footer">
+          <button id="syncNow" class="plain" type="button">同步這本書</button>
+          <p id="syncStatus" class="sync-feedback" role="status"></p>
+        </div>
+      </section>
+
+      <section id="playerView" class="player" aria-labelledby="playerTitle" hidden>
+        <div class="player-art"><img src="./listening-art.webp" alt="" width="640" height="640"></div>
+        <div class="player-body">
+          <h1 id="playerTitle" tabindex="-1"></h1>
+          <p id="playerChapter" class="chapter-chip"></p>
+          <div id="savedAudio" hidden>
+            <audio id="audio" preload="metadata" hidden></audio>
+            <input id="trackSeek" type="range" min="0" max="1" step="any" value="0" aria-label="音檔播放進度" disabled>
+            <div class="track-times" aria-hidden="true"><span id="trackElapsed">0:00</span><span id="trackTotal">0:00</span></div>
+            <div class="track-actions">
+              <button id="trackBack" class="mint skip" type="button" aria-label="倒退 10 秒" disabled>−10 秒</button>
+              <button id="trackPlay" class="primary round" type="button" aria-label="播放"><span class="icon play-icon" aria-hidden="true"></span></button>
+              <button id="trackForward" class="mint skip" type="button" aria-label="快轉 10 秒" disabled>＋10 秒</button>
+            </div>
+            <div class="player-shortcuts">
+              <label class="track-speed"><span class="visually-hidden">倍速</span><select id="trackSpeed">
+                <option value="1">1×</option><option value="1.25">1.25×</option>
+                <option value="1.5">1.5×</option><option value="1.75">1.75×</option><option value="2">2×</option>
+              </select></label>
+              <button id="playerRead" class="soft" type="button">閱讀內文</button>
+            </div>
+            <p id="trackStatus" role="status"></p>
+            <details class="track-list">
+              <summary>已生成的音檔</summary>
+              <select id="savedTracks" aria-label="已生成的音檔"></select>
+              <p id="trackDetails"></p>
+              <button id="playerGenerate" class="plain" type="button">生成另一段音檔</button>
+            </details>
+          </div>
+        </div>
+      </section>
+      <div class="playback-messages">
+        <p id="trackSyncStatus" class="sync-feedback" role="status"></p>
+        <p id="uploadWakeStatus" class="sync-feedback" role="status"></p>
       </div>
-    </section>
-  </main>
-  <dialog id="dialog">
+    </main>
+
+    <div id="miniPlayer" class="mini-player" role="group" aria-label="迷你播放器" hidden>
+      <button id="miniOpen" class="mini-info plain" type="button" aria-label="開啟完整播放器">
+        <span class="mini-art"><img src="./listening-art.webp" alt="" width="640" height="640"></span>
+        <span class="mini-copy"><strong id="miniTitle"></strong><progress id="miniProgress" max="100" value="0" aria-label="音檔播放進度"></progress><span id="miniElapsed">0:00</span></span>
+      </button>
+      <button id="miniPlay" class="primary round" type="button" aria-label="播放"><span class="icon play-icon" aria-hidden="true"></span></button>
+      <button id="miniForward" class="white" type="button" aria-label="快轉 10 秒" disabled>＋10</button>
+    </div>
+  </div>
+
+  <dialog id="dialog" aria-labelledby="syncHeading">
     <form id="syncForm">
-      <h2>Google 試算表同步</h2>
-      <p>在每台裝置輸入同一組網址和同步密鑰，即可共用書架與播放進度。</p>
-      <label>Apps Script 部署網址 <input id="endpoint" type="url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></label>
+      <h2 id="syncHeading">Google 試算表同步</h2>
+      <p>在每台裝置填入同一組網址和同步密鑰，即可共用書架、音檔與播放進度。清空兩欄後儲存即可停用同步。</p>
+      <label>Apps Script 部署網址 <input id="endpoint" type="url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" spellcheck="false"></label>
       <label>同步密鑰 <input id="secret" type="password" autocomplete="off"></label>
-      <p id="configStatus" role="status"></p>
-      <div class="controls"><button id="closeSettings" type="button">關閉</button><button class="primary">儲存設定</button></div>
+      <p id="configStatus" class="sync-feedback" role="status"></p>
+      <div class="dialog-actions"><button id="closeSettings" class="soft" type="button">關閉</button><button class="primary">儲存設定</button></div>
     </form>
   </dialog>
 </body>

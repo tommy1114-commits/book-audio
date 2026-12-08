@@ -35,37 +35,150 @@ let syncTimer;
 let lastSavedSecond = 0;
 let shownSection;
 let highlightedText;
+let tabbableParagraph;
 let cloudVoices = [];
 let previewRequest;
 let previewUrl;
 
 const newPosition = () => ({ section: 0, chunk: 0, fraction: 0, updatedAt: 0 });
 const samePlace = (a, b) => a.section === b.section && a.chunk === b.chunk && Math.abs(a.fraction - b.fraction) < .001;
-const set = (id, text) => { $(id).textContent = text; };
+const set = (id, text) => {
+  const target = $(id);
+  if (target.textContent !== text) target.textContent = text;
+  if (id === "trackStatus") $("readingTrackStatus").textContent = text;
+};
+const localOnlyStatus = "雲端同步未開啟。書籍與進度會保存在這台裝置。";
+const views = { shelf: $("shelfView"), reader: $("reader"), player: $("playerView") };
+let currentView = "shelf";
+
+function updateMiniPlayer() {
+  const visible = Boolean(track) && currentView !== "player";
+  $("miniPlayer").hidden = !visible;
+  document.body.classList.toggle("has-mini", visible);
+}
+
+function showView(view, focus = true) {
+  if ((view === "reader" && !book) || (view === "player" && !track)) return;
+  currentView = view;
+  document.body.dataset.view = view;
+  for (const [name, panel] of Object.entries(views)) panel.hidden = view !== name;
+  $("backToShelf").hidden = view === "shelf";
+  $("settings").hidden = view !== "shelf";
+  $("chapterNav").hidden = view !== "reader";
+  $("viewLabel").hidden = view === "reader";
+  set("viewLabelText", view === "player" ? "播放器" : "聽書架");
+  updateMiniPlayer();
+  window.scrollTo(0, 0);
+  if (view === "reader" && track && highlightedText) {
+    const text = $("chapterText");
+    text.scrollTop += highlightedText.getBoundingClientRect().top - text.getBoundingClientRect().top - 6;
+  }
+  if (focus) {
+    const heading = view === "shelf"
+      ? (book ? $("featureTitle") : $("empty").querySelector("h1"))
+      : views[view].querySelector("h1");
+    heading?.focus({ preventScroll: true });
+  }
+}
+
+function showGenerationOptions() {
+  showView("reader", false);
+  $("generationOptions").open = true;
+  $("prepare").scrollIntoView({ block: "center" });
+  $("prepare").focus({ preventScroll: true });
+}
+
+function updateTrackAvailability() {
+  const ready = Boolean(track);
+  $("generationPlayer").hidden = !ready;
+  $("featureProgressLine").hidden = !ready;
+  set("featureLabel", ready ? "上次聽到" : "目前書籍");
+  set("featureAction", ready ? "繼續播放" : "生成音檔");
+  if (!ready && book) set("featureChapter", book.sections[position.section].title);
+  updateMiniPlayer();
+}
+
+$("backToShelf").onclick = () => showView("shelf");
+$("featureRead").onclick = () => showView("reader");
+$("featureAction").onclick = () => {
+  if (!track) {
+    showGenerationOptions();
+    return;
+  }
+  showView("player");
+  if (audio.paused || audio.ended) $("trackPlay").click();
+};
+$("miniOpen").onclick = $("generationPlayer").onclick = () => showView("player");
+$("playerRead").onclick = () => showView("reader");
+$("playerGenerate").onclick = showGenerationOptions;
+$("miniPlay").onclick = () => $("trackPlay").click();
+$("miniForward").onclick = () => $("trackForward").click();
+document.body.dataset.view = "shelf";
 
 function library() {
   const entries = books.map(entry => {
     const li = document.createElement("li");
     const button = document.createElement("button");
     button.type = "button";
-    button.textContent = entry.title;
+    const thumbnail = document.createElement("span");
+    thumbnail.className = "book-thumbnail";
+    const art = document.createElement("img");
+    art.src = "./listening-art.webp";
+    art.alt = "";
+    art.width = art.height = 64;
+    art.loading = "lazy";
+    thumbnail.append(art);
+
+    const info = document.createElement("span");
+    info.className = "book-meta";
+    const title = document.createElement("strong");
+    title.textContent = entry.title;
+    info.append(title);
+    if (entry.author) {
+      const author = document.createElement("small");
+      author.textContent = entry.author;
+      info.append(author);
+    }
+    button.append(thumbnail, info);
     button.setAttribute("aria-current", String(entry.id === book?.id));
-    button.onclick = () => void openBook(entry);
+    button.onclick = () => {
+      void openBook(entry);
+      showView("reader");
+    };
     li.append(button);
     return li;
   });
   $("books").replaceChildren(...entries);
 }
 
+function setParagraphTabStop(paragraph) {
+  if (tabbableParagraph === paragraph) return;
+  if (tabbableParagraph) tabbableParagraph.tabIndex = -1;
+  if (paragraph) paragraph.tabIndex = 0;
+  tabbableParagraph = paragraph;
+}
+
+function focusParagraph(paragraph) {
+  if (!paragraph) return;
+  setParagraphTabStop(paragraph);
+  paragraph.scrollIntoView({ block: "nearest", inline: "nearest" });
+  paragraph.focus({ preventScroll: true });
+}
+
 function display() {
   $("chapter").value = position.section;
   const section = book.sections[position.section];
+  set("readingChapter", section.title);
+  if (!track) set("featureChapter", section.title);
   const text = $("chapterText");
-  if (shownSection !== section) {
+  const chapterChanged = shownSection !== section;
+  const focusedInText = text.contains(document.activeElement);
+  if (chapterChanged) {
     const content = document.createDocumentFragment();
     section.chunks.forEach((chunk, index) => {
       const button = document.createElement("button");
       button.type = "button";
+      button.tabIndex = -1;
       button.textContent = chunk;
       button.onclick = () => jump({ section: position.section, chunk: index, fraction: 0 }, true);
       content.append(button);
@@ -83,6 +196,8 @@ function display() {
     highlightedText = current;
     set("position", "第 " + (position.chunk + 1) + " 段，共 " + section.chunks.length + " 段");
   }
+  if (!focusedInText || chapterChanged) setParagraphTabStop(current);
+  if (focusedInText && chapterChanged) focusParagraph(current);
   $("previous").disabled = !position.section && !position.chunk;
   $("next").disabled = !neighbor(1);
 }
@@ -123,12 +238,13 @@ function validPosition(entry, candidate) {
 let syncQueue = Promise.resolve();
 function syncBook(entry, manual = false) {
   if (!config.endpoint) {
-    if (manual) set("syncStatus", "請先完成同步設定。");
+    if (manual) set("syncStatus", "閱讀進度已保存在這台裝置。若要跨裝置同步，請回書架開啟「同步設定」。");
     return Promise.resolve();
   }
   const credentials = config;
   const operation = async () => {
     if (credentials !== config) return;
+    if (manual && book === entry) set("syncStatus", "正在同步閱讀進度…");
     try {
       const local = positions[entry.id];
       const response = await fetch(credentials.endpoint, {
@@ -154,9 +270,9 @@ function syncBook(entry, manual = false) {
           display();
         }
       }
-      if (book?.id === entry.id) set("syncStatus", "已同步 " + new Date().toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit" }));
+      if (book?.id === entry.id) set("syncStatus", "閱讀進度已同步 " + new Date().toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit" }));
     } catch (error) {
-      if (credentials === config && book?.id === entry.id) set("syncStatus", "同步未完成，進度已留在本機。 " + error.message);
+      if (credentials === config && book?.id === entry.id) set("syncStatus", "閱讀進度同步未完成。進度已保存在這台裝置，可點「同步這本書」重試。 " + error.message);
     }
   };
   syncQueue = syncQueue.then(operation, operation);
@@ -179,8 +295,20 @@ function releaseTrack() {
   audio.removeAttribute("src");
   audio.load();
   $("savedAudio").hidden = true;
+  updateTrackAvailability();
   if (objectUrl) URL.revokeObjectURL(objectUrl);
   objectUrl = undefined;
+}
+
+function trackLengthSeconds(prepared) {
+  const lastCue = prepared.cues.at(-1);
+  return lastCue.seconds + lastCue.duration;
+}
+
+function formatTrackDate(createdAt) {
+  return createdAt ? new Date(createdAt).toLocaleString("zh-TW", {
+    year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }) : "";
 }
 
 function describeTrack(prepared) {
@@ -188,10 +316,11 @@ function describeTrack(prepared) {
   const last = prepared.cues.at(-1);
   const location = cue => book.sections[cue.section].title + " · 第 " + (cue.chunk + 1) + " 段";
   const range = first === last ? location(first) : location(first) + " ～ " + location(last);
-  const seconds = Math.round(last.seconds + last.duration);
+  const seconds = Math.floor(trackLengthSeconds(prepared));
   const duration = Math.floor(seconds / 60) + " 分 " + (seconds % 60) + " 秒";
   const voice = prepared.voice ? "Google · " + prepared.voice : "裝置語音";
-  return range + " · " + duration + " · " + voice;
+  const date = formatTrackDate(prepared.createdAt);
+  return [range, duration, voice, date].filter(Boolean).join(" · ");
 }
 
 function attachTrack(prepared) {
@@ -210,14 +339,17 @@ function attachTrack(prepared) {
   $("savedTracks").value = track.id;
   set("trackDetails", describeTrack(track));
   $("savedAudio").hidden = false;
+  updateTrackAvailability();
 }
 
 function showTracks() {
   const available = [...tracks.values()].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   $("savedTracks").replaceChildren(...available.map(prepared => {
-    const date = prepared.createdAt ? new Date(prepared.createdAt).toLocaleString("zh-TW") + " · " : "";
     const first = prepared.cues[0];
-    return new Option(date + "第 " + (first.section + 1) + " 章 · 第 " + (first.chunk + 1) + " 段起", prepared.id);
+    const duration = timeLabel(trackLengthSeconds(prepared));
+    const primary = "第 " + (first.section + 1) + " 章 · 第 " + (first.chunk + 1) + " 段起 · " + duration;
+    const date = formatTrackDate(prepared.createdAt);
+    return new Option(date ? primary + " · " + date : primary, prepared.id);
   }));
   if (track) $("savedTracks").value = track.id;
   else if (available.length) {
@@ -240,8 +372,13 @@ async function openBook(entry) {
   position = validPosition(entry, positions[entry.id]) ? positions[entry.id] : newPosition();
   localStorage.setItem("selected", entry.id);
   $("empty").hidden = true;
-  $("reader").hidden = false;
+  $("bookFeature").hidden = false;
+  $("generationOptions").open = false;
+  updateTrackAvailability();
   set("title", entry.title);
+  set("featureTitle", entry.title);
+  set("playerTitle", entry.title);
+  set("miniTitle", entry.title);
   set("author", entry.author);
   clearCloudVoices();
   for (const id of ["syncStatus", "audioStatus"]) set(id, "");
@@ -296,14 +433,14 @@ function saveAudio(force = false) {
 function syncLibrary(manual = false) {
   const credentials = config;
   if (!libraryReady || !credentials.endpoint) {
-    if (manual) set("librarySyncStatus", "請先完成同步設定。");
+    if (manual) set("librarySyncStatus", "請先開啟「同步設定」。書籍仍可在這台裝置使用。");
     return;
   }
   const operation = async () => {
     if (credentials !== config) return;
     librarySyncing = true;
     $("syncLibrary").disabled = true;
-    set("librarySyncStatus", "正在同步書架…");
+    if (manual || !$("librarySyncStatus").textContent) set("librarySyncStatus", "正在同步雲端書架…");
     try {
       const { ids } = await libraryRequest(credentials, "listEpubs");
       if (credentials !== config) return;
@@ -344,10 +481,14 @@ function syncLibrary(manual = false) {
         } catch { failures++; }
       }
       if (credentials !== config) return;
-      const summary = added ? "已下載 " + added + " 本書。" : "書架已同步。";
-      set("librarySyncStatus", failures ? "有 " + failures + " 本書尚未同步，可再試一次。" : summary);
+      const summary = added ? "雲端書架已同步，下載了 " + added + " 本書。" : "雲端書架已同步。";
+      set("librarySyncStatus", failures ? "有 " + failures + " 本書尚未完成雲端同步，可點「同步書架」重試。" : summary);
     } catch (error) {
-      if (credentials === config) set("librarySyncStatus", "書架同步未完成。 " + error.message);
+      if (credentials === config) {
+        set("librarySyncStatus", navigator.onLine
+          ? "雲端書架同步未完成。可點「同步書架」重試。 " + error.message
+          : "目前離線，仍可使用本機書籍。連線後會再嘗試同步。");
+      }
     } finally {
       librarySyncing = false;
       $("syncLibrary").disabled = false;
@@ -543,41 +684,60 @@ function publishTrackPosition(seconds = audio.currentTime, keepalive = false) {
   }
 }
 
-$("import").onclick = () => $("file").click();
+$("emptyImport").onclick = $("import").onclick = () => $("file").click();
 $("file").onchange = async () => {
   const [file] = $("file").files;
   if (!file) return;
-  $("import").disabled = true;
+  $("emptyImport").disabled = $("import").disabled = true;
   set("libraryStatus", "正在讀取 EPUB…");
   try {
     const imported = await readEpub(file);
     await storeRequest("books", "put", imported);
     if (!books.some(entry => entry.id === imported.id)) books.unshift(imported);
     await openBook(books.find(entry => entry.id === imported.id));
-    set("libraryStatus", "已匯入「" + imported.title + "」。");
+    const localSuccess = "已匯入「" + imported.title + "」，可開始閱讀或生成音檔。";
     if (file.size > EPUB_SYNC_LIMIT) {
-      set("libraryStatus", "已匯入本機。此 EPUB 超過 10 MB 的跨裝置同步上限。");
+      set("libraryStatus", localSuccess + " 此 EPUB 超過 10 MB，僅儲存在這台裝置。");
     } else {
+      set("libraryStatus", localSuccess);
       try {
         await storeRequest("pendingEpub", "put", { id: imported.id, file });
-        if (config.endpoint) void syncLibrary();
-        else set("librarySyncStatus", "EPUB 等待上傳。完成同步設定後會自動同步。");
+        if (config.endpoint) void syncLibrary(true);
       } catch {
-        set("librarySyncStatus", "無法保留待上傳檔案。請在同步設定完成後重新匯入。");
+        set("libraryStatus", localSuccess + " 無法保留上傳用的 EPUB。如需跨裝置同步，請重新匯入。");
       }
     }
   } catch (error) {
     set("libraryStatus", "匯入失敗。 " + (error.message || error));
   } finally {
     $("file").value = "";
-    $("import").disabled = false;
+    $("emptyImport").disabled = $("import").disabled = false;
   }
 };
 $("chapter").onchange = () => jump({ section: Number($("chapter").value), chunk: 0, fraction: 0 });
-$("findPosition").onclick = () => {
-  highlightedText?.scrollIntoView({ block: "nearest" });
-  highlightedText?.focus({ preventScroll: true });
+const chapterText = $("chapterText");
+chapterText.addEventListener("focusin", event => {
+  if (event.target instanceof HTMLButtonElement) setParagraphTabStop(event.target);
+});
+chapterText.addEventListener("focusout", event => {
+  if (!chapterText.contains(event.relatedTarget)) setParagraphTabStop(highlightedText);
+});
+chapterText.onkeydown = event => {
+  const paragraph = event.target;
+  if (!(paragraph instanceof HTMLButtonElement) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+
+  let next;
+  switch (event.key) {
+    case "ArrowUp": next = paragraph.previousElementSibling; break;
+    case "ArrowDown": next = paragraph.nextElementSibling; break;
+    case "Home": next = chapterText.firstElementChild; break;
+    case "End": next = chapterText.lastElementChild; break;
+    default: return;
+  }
+  event.preventDefault();
+  focusParagraph(next);
 };
+$("findPosition").onclick = () => focusParagraph(highlightedText);
 $("previous").onclick = () => jump(neighbor(-1));
 $("next").onclick = () => jump(neighbor(1));
 function clearVoicePreview() {
@@ -759,7 +919,7 @@ $("prepare").onclick = async () => {
       const keepPlaying = !audio.paused;
       showTracks();
       if (!keepPlaying && track !== prepared) attachTrack(prepared);
-      set("audioStatus", "音檔已就緒，可以從已生成的音檔清單播放。");
+      set("audioStatus", "音檔已就緒，可開啟播放器。");
       completed = true;
       completionSound?.(true);
     }
@@ -814,7 +974,22 @@ function updateTrackControls() {
   set("trackElapsed", timeLabel(elapsed));
   set("trackTotal", timeLabel(duration));
   trackSeek.setAttribute("aria-valuetext", timeLabel(elapsed) + " / " + timeLabel(duration));
-  set("trackPlay", audio.paused || audio.ended ? "播放" : "暫停");
+  const playing = Boolean(track) && !audio.paused && !audio.ended;
+  for (const id of ["trackPlay", "miniPlay"]) {
+    $(id).dataset.playing = String(playing);
+    $(id).setAttribute("aria-label", playing ? "暫停" : "播放");
+  }
+  $("miniForward").disabled = !duration;
+  const progress = duration ? Math.floor(elapsed * 100 / duration) : 0;
+  trackSeek.style.setProperty("--progress", progress + "%");
+  $("featureProgress").value = $("miniProgress").value = progress;
+  set("featurePercent", progress + "%");
+  set("miniElapsed", timeLabel(elapsed));
+  if (track && book) {
+    const chapter = book.sections[trackPosition(track, elapsed).section]?.title || "";
+    if ($("playerChapter").textContent !== chapter) set("playerChapter", chapter);
+    if ($("featureChapter").textContent !== chapter) set("featureChapter", chapter);
+  }
 }
 
 function applyTrackSpeed() {
@@ -918,10 +1093,10 @@ $("syncForm").onsubmit = event => {
   clearCloudVoices();
   localStorage.setItem("sync", JSON.stringify(config));
   $("dialog").close();
-  if (endpoint) void syncLibrary();
-  else set("librarySyncStatus", "已停用書架同步。");
+  if (endpoint) void syncLibrary(true);
+  else set("librarySyncStatus", "已停用雲端同步。書籍與進度仍保存在這台裝置。");
   if (book) {
-    set("syncStatus", endpoint ? "同步中…" : "已停用同步。");
+    set("syncStatus", endpoint ? "正在同步閱讀進度…" : "雲端同步已停用。閱讀進度仍保存在這台裝置。");
     if (endpoint) {
       void syncBook(book);
       void syncAudio(book);
@@ -968,7 +1143,8 @@ try {
   const selected = books.find(entry => entry.id === localStorage.getItem("selected")) || books[0];
   if (selected) void openBook(selected);
   libraryReady = true;
-  void syncLibrary();
+  if (config.endpoint) void syncLibrary();
+  else set("librarySyncStatus", localOnlyStatus);
 } catch (error) {
   set("libraryStatus", "無法開啟本機書架。 " + error.message);
 }
