@@ -15,6 +15,7 @@ let libraryReady = false;
 let libraryQueue = Promise.resolve();
 let librarySyncing = false;
 let audioSyncQueue = Promise.resolve();
+let deletingAudio = false;
 let syncingAudioEntry;
 let uploadingAudio = false;
 let screenWakeLock;
@@ -26,6 +27,7 @@ let book;
 let position;
 let track;
 let tracks = new Map();
+let readingCachedTracks = false;
 let audioActive = false;
 let awaitingTrackResume = false;
 let lastStoredTrackSecond = -1;
@@ -67,6 +69,12 @@ function showView(view, focus = true) {
   $("chapterNav").hidden = view !== "reader";
   $("viewLabel").hidden = view === "reader";
   set("viewLabelText", view === "player" ? "播放器" : "聽書架");
+  const audioStatus = $("audioManagementStatus");
+  if (view === "reader") $("bookTracks").after(audioStatus);
+  else {
+    revealBookTrack(null);
+    $("trackSyncStatus").before(audioStatus);
+  }
   updateMiniPlayer();
   window.scrollTo(0, 0);
   if (view === "reader" && track && highlightedText) {
@@ -100,19 +108,29 @@ function updateTrackAvailability() {
   updateMiniPlayer();
 }
 
+function playSelectedTrack() {
+  showView("player");
+  if (audio.paused || audio.ended) $("trackPlay").click();
+}
+
+function showReadingText() {
+  showView("reader", false);
+  $("readingChapter").scrollIntoView({ block: "start" });
+  $("readingChapter").focus({ preventScroll: true });
+}
+
 $("backToShelf").onclick = () => showView("shelf");
-$("featureRead").onclick = () => showView("reader");
+$("featureRead").onclick = showReadingText;
 $("featureAction").onclick = () => {
   if (!track) {
     showGenerationOptions();
     return;
   }
-  showView("player");
-  if (audio.paused || audio.ended) $("trackPlay").click();
+  playSelectedTrack();
 };
 $("miniOpen").onclick = $("generationPlayer").onclick = () => showView("player");
-$("playerRead").onclick = () => showView("reader");
-$("playerGenerate").onclick = showGenerationOptions;
+$("playerRead").onclick = showReadingText;
+$("bookGenerate").onclick = $("playerGenerate").onclick = showGenerationOptions;
 $("miniPlay").onclick = () => $("trackPlay").click();
 $("miniForward").onclick = () => $("trackForward").click();
 document.body.dataset.view = "shelf";
@@ -170,7 +188,7 @@ function focusParagraph(paragraph) {
 function display() {
   $("chapter").value = position.section;
   const section = book.sections[position.section];
-  set("readingChapter", section.title);
+  set("readingChapter", chapterDisplayTitle(book, position.section));
   if (!track) set("featureChapter", chapterDisplayTitle(book, position.section));
   const text = $("chapterText");
   const chapterChanged = shownSection !== section;
@@ -366,10 +384,185 @@ function attachTrack(prepared) {
   set("trackDetails", describeTrack(track));
   $("savedAudio").hidden = false;
   updateTrackAvailability();
+  updateBookTrackSelection();
+}
+
+const bookTrackList = $("bookTracks");
+let revealedBookTrack = null;
+let bookTrackSwipe = null;
+let ignoreBookTrackClick = null;
+
+function revealBookTrack(row) {
+  if (revealedBookTrack === row) return;
+  if (revealedBookTrack) {
+    const button = revealedBookTrack.querySelector(".book-track-delete");
+    if (document.activeElement === button) revealedBookTrack.querySelector(".book-track-open").focus({ preventScroll: true });
+    button.tabIndex = -1;
+    button.setAttribute("aria-hidden", "true");
+    revealedBookTrack.classList.remove("is-revealed");
+  }
+  revealedBookTrack = row;
+  if (row) {
+    const button = row.querySelector(".book-track-delete");
+    button.tabIndex = 0;
+    button.removeAttribute("aria-hidden");
+    row.classList.add("is-revealed");
+  }
+}
+
+function clearBookTrackSwipe() {
+  if (!bookTrackSwipe) return;
+  const { row } = bookTrackSwipe;
+  row.classList.remove("is-swiping");
+  row.style.removeProperty("--book-track-offset");
+  bookTrackSwipe = null;
+}
+
+document.addEventListener("pointerdown", event => {
+  if (!event.isPrimary) return;
+  if (revealedBookTrack && !revealedBookTrack.contains(event.target)) revealBookTrack(null);
+});
+bookTrackList.addEventListener("pointerdown", event => {
+  const play = event.target.closest(".book-track-open");
+  if (!play || !event.isPrimary || event.button !== 0) return;
+  const row = play.parentElement;
+  const width = row.querySelector(".book-track-delete").offsetWidth;
+  ignoreBookTrackClick = null;
+  bookTrackSwipe = {
+    row, play, width, id: event.pointerId, startX: event.clientX, startY: event.clientY,
+    offset: row === revealedBookTrack ? -width : 0,
+  };
+});
+document.addEventListener("pointermove", event => {
+  const swipe = bookTrackSwipe;
+  if (!swipe || event.pointerId !== swipe.id) return;
+  const distance = event.clientX - swipe.startX;
+  const vertical = event.clientY - swipe.startY;
+  if (!swipe.row.classList.contains("is-swiping")) {
+    if (Math.abs(vertical) > 9 && Math.abs(vertical) >= Math.abs(distance)) {
+      clearBookTrackSwipe();
+      return;
+    }
+    if (Math.abs(distance) <= 9 || Math.abs(distance) <= Math.abs(vertical)) return;
+    swipe.row.classList.add("is-swiping");
+    swipe.play.setPointerCapture(event.pointerId);
+  }
+  const offset = Math.min(0, Math.max(-swipe.width, swipe.offset + distance));
+  swipe.row.style.setProperty("--book-track-offset", offset + "px");
+});
+document.addEventListener("pointerup", event => {
+  const swipe = bookTrackSwipe;
+  if (!swipe || event.pointerId !== swipe.id) return;
+  if (swipe.row.classList.contains("is-swiping")) {
+    const distance = event.clientX - swipe.startX;
+    ignoreBookTrackClick = swipe.play;
+    if (distance <= -32) revealBookTrack(swipe.row);
+    if (distance >= 32 && revealedBookTrack === swipe.row) revealBookTrack(null);
+  }
+  clearBookTrackSwipe();
+});
+document.addEventListener("pointercancel", event => {
+  if (bookTrackSwipe?.id === event.pointerId) clearBookTrackSwipe();
+});
+bookTrackList.addEventListener("keydown", event => {
+  const row = event.target.closest("li");
+  if (!row || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (event.key === "ArrowLeft") {
+    event.preventDefault();
+    revealBookTrack(row);
+    const button = row.querySelector(".book-track-delete");
+    if (!button.disabled) button.focus({ preventScroll: true });
+  } else if ((event.key === "ArrowRight" || event.key === "Escape") && row === revealedBookTrack) {
+    event.preventDefault();
+    revealBookTrack(null);
+  }
+});
+
+function updateBookTrackSelection() {
+  for (const button of $("bookTracks").querySelectorAll(".book-track-open")) {
+    button.setAttribute("aria-current", String(button.dataset.trackId === track?.id));
+  }
+}
+
+function updateBookTracksStatus() {
+  const waiting = readingCachedTracks || Boolean(book && syncingAudioEntry === book);
+  const state = waiting ? "正在讀取音檔…" : "這本書還沒有音檔。";
+  const hasTracks = bookTrackList.children.length > 0;
+  $("bookSwipeHelp").hidden = !hasTracks;
+  set("bookTracksStatus", hasTracks ? "" : state);
+}
+
+function renderBookTracks(available) {
+  const list = $("bookTracks");
+  const active = document.activeElement;
+  const focused = list.contains(active) ? active.dataset.trackId : null;
+  const focusClass = active.classList.contains("book-track-delete") ? ".book-track-delete" : ".book-track-open";
+  const revealedId = revealedBookTrack?.querySelector(".book-track-open").dataset.trackId;
+  clearBookTrackSwipe();
+  revealedBookTrack = null;
+  list.replaceChildren(...available.map(prepared => {
+    const row = document.createElement("li");
+    const play = document.createElement("button");
+    play.type = "button";
+    play.className = "book-track-open";
+    play.dataset.trackId = prepared.id;
+    play.setAttribute("aria-keyshortcuts", "ArrowLeft");
+    play.onclick = event => {
+      if (event.detail && ignoreBookTrackClick === play) {
+        ignoreBookTrackClick = null;
+        return;
+      }
+      const selected = tracks.get(prepared.id);
+      if (!selected) return;
+      if (selected !== track) attachTrack(selected);
+      playSelectedTrack();
+    };
+
+    const info = document.createElement("span");
+    info.className = "book-track-info";
+    const title = document.createElement("strong");
+    title.textContent = chapterDisplayTitle(book, prepared.cues[0].section) + "音檔";
+    const range = document.createElement("span");
+    range.textContent = describeTrackRange(book, prepared);
+    const details = document.createElement("span");
+    const date = formatTrackDate(prepared.createdAt);
+    details.textContent = "總長 " + timeLabel(trackLengthSeconds(prepared)) + " · " + (date || "生成時間未記錄");
+    const action = document.createElement("span");
+    action.className = "book-track-play";
+    action.textContent = "播放";
+    info.append(title, range, details);
+    play.append(info, action);
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "book-track-delete delete-track";
+    remove.dataset.trackId = prepared.id;
+    remove.textContent = "刪除";
+    remove.setAttribute("aria-label", "刪除音檔：" + [range.textContent, date].filter(Boolean).join("，"));
+    remove.disabled = deletingAudio;
+    remove.tabIndex = -1;
+    remove.setAttribute("aria-hidden", "true");
+    remove.onclick = () => {
+      if (revealedBookTrack === row) deleteAudioTrack(tracks.get(prepared.id));
+    };
+    row.append(play, remove);
+    return row;
+  }));
+  updateBookTrackSelection();
+  updateBookTracksStatus();
+  if (revealedId) {
+    const play = [...list.querySelectorAll(".book-track-open")].find(item => item.dataset.trackId === revealedId);
+    if (play) revealBookTrack(play.parentElement);
+  }
+  if (focused) {
+    const button = [...list.querySelectorAll(focusClass)].find(item => item.dataset.trackId === focused && !item.disabled);
+    (button || $("bookTracksHeading")).focus({ preventScroll: true });
+  }
 }
 
 function showTracks() {
   const available = [...tracks.values()].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  renderBookTracks(available);
   $("savedTracks").replaceChildren(...available.map(prepared => {
     const first = prepared.cues[0];
     const duration = timeLabel(trackLengthSeconds(prepared));
@@ -404,16 +597,22 @@ async function forgetTracks(entry, ids) {
   }
 }
 
-$("deleteTrack").onclick = () => {
+function setAudioDeletionPending(pending) {
+  deletingAudio = pending;
+  $("deleteTrack").disabled = pending;
+  for (const button of $("bookTracks").querySelectorAll(".book-track-delete")) button.disabled = pending;
+}
+
+function deleteAudioTrack(selected) {
   const entry = book;
-  const selected = track;
-  if (!entry || !selected) return;
+  if (!entry || !selected || deletingAudio) return;
   const credentials = config;
   const cloud = Boolean(selected.bookId && credentials.endpoint);
   const scope = cloud ? "這會從此裝置和 Google Drive 移除。其他裝置同步後也會移除此音檔。" : "這會移除此裝置上的音檔副本。";
-  if (!window.confirm("刪除這段音檔？\n" + scope)) return;
+  const name = [describeTrackRange(entry, selected), formatTrackDate(selected.createdAt)].filter(Boolean).join(" · ");
+  if (!window.confirm("刪除這段音檔？\n" + name + "\n" + scope)) return;
 
-  $("deleteTrack").disabled = true;
+  setAudioDeletionPending(true);
   set("audioManagementStatus", cloud ? "正在刪除雲端音檔…" : "正在刪除這台裝置的音檔…");
   const operation = async () => {
     try {
@@ -430,11 +629,13 @@ $("deleteTrack").onclick = () => {
     } catch (error) {
       if (book === entry) set("audioManagementStatus", "音檔刪除未完成。請再試一次。 " + error.message);
     } finally {
-      $("deleteTrack").disabled = false;
+      setAudioDeletionPending(false);
     }
   };
   audioSyncQueue = audioSyncQueue.then(operation, operation);
-};
+}
+
+$("deleteTrack").onclick = () => deleteAudioTrack(track);
 
 async function openBook(entry) {
   if (book?.id === entry.id) return;
@@ -445,6 +646,8 @@ async function openBook(entry) {
   releaseTrack();
   tracks = new Map();
   book = entry;
+  readingCachedTracks = true;
+  showTracks();
   position = validPosition(entry, positions[entry.id]) ? positions[entry.id] : newPosition();
   localStorage.setItem("selected", entry.id);
   $("empty").hidden = true;
@@ -459,7 +662,7 @@ async function openBook(entry) {
   clearCloudVoices();
   for (const id of ["syncStatus", "audioStatus", "audioManagementStatus"]) set(id, "");
   showTrackSyncStatus("");
-  $("chapter").replaceChildren(...entry.sections.map((section, index) => new Option(section.title, index)));
+  $("chapter").replaceChildren(...entry.sections.map((_, index) => new Option(chapterDisplayTitle(entry, index), index)));
   display();
   library();
   void syncBook(entry);
@@ -476,6 +679,11 @@ async function openBook(entry) {
     void syncAudio(entry);
   } catch {
     if (book === entry && !track && !generation) set("audioStatus", "無法讀取已儲存的音檔。");
+  } finally {
+    if (book === entry) {
+      readingCachedTracks = false;
+      updateBookTracksStatus();
+    }
   }
 }
 
@@ -676,6 +884,7 @@ function syncAudio(entry) {
   const operation = async () => {
     if (book !== entry || config !== credentials) return;
     syncingAudioEntry = entry;
+    updateBookTracksStatus();
     try {
       const { clips, deletedIds = [], position: remote } = await libraryRequest(credentials, "audioList", { bookId: entry.id });
       if (book !== entry || config !== credentials) return;
@@ -716,6 +925,7 @@ function syncAudio(entry) {
       if (book === entry && config === credentials) showTrackSyncStatus("音檔同步未完成。 " + error.message);
     } finally {
       syncingAudioEntry = undefined;
+      if (book === entry) updateBookTracksStatus();
     }
   };
   audioSyncQueue = audioSyncQueue.then(operation, operation);
@@ -1084,7 +1294,7 @@ function updateTrackControls() {
   set("featurePercent", progress + "%");
   set("miniElapsed", timeLabel(elapsed));
   if (track && book) {
-    const chapter = book.sections[trackPosition(track, elapsed).section]?.title || "";
+    const chapter = chapterDisplayTitle(book, trackPosition(track, elapsed).section);
     if ($("playerChapter").textContent !== chapter) set("playerChapter", chapter);
 
   }

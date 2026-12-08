@@ -9,7 +9,7 @@
   <link rel="icon" type="image/png" sizes="64x64" href="./icons/brand-64.png">
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-180.png">
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="stylesheet" href="./style.css?v=2026.12.08.2">
+  <link rel="stylesheet" href="./style.css?v=2026.12.08.3">
   <script type="importmap">
     {"imports":{
       "piper-plus":"https://unpkg.com/piper-plus@0.9.1/src/index.js",
@@ -17,7 +17,7 @@
       "onnxruntime-web":"https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.min.mjs"
     }}
   </script>
-  <script type="module" src="./app.js?v=2026.12.08.2"></script>
+  <script type="module" src="./app.js?v=2026.12.08.3"></script>
 </head>
 <body data-view="shelf">
   <div class="shell">
@@ -76,11 +76,22 @@
         </div>
       </section>
 
-      <section id="reader" class="reader" aria-labelledby="readingChapter" hidden>
-        <article class="reading-page">
-          <p id="title" class="book-title"></p>
-          <h1 id="readingChapter" tabindex="-1"></h1>
+      <section id="reader" class="reader" aria-labelledby="title" hidden>
+        <div class="book-heading">
+          <h1 id="title" tabindex="-1"></h1>
           <p id="author" class="author"></p>
+        </div>
+        <section class="book-audio" aria-labelledby="bookTracksHeading">
+          <div class="book-audio-heading">
+            <h2 id="bookTracksHeading" tabindex="-1">已生成的音檔</h2>
+            <button id="bookGenerate" class="mint" type="button">生成音檔</button>
+          </div>
+          <p id="bookTracksStatus" class="sync-feedback" role="status"></p>
+          <p id="bookSwipeHelp" class="book-swipe-help" hidden>左滑音檔可顯示刪除<span class="visually-hidden">。也可以用鍵盤左方向鍵顯示刪除，按 Escape 收起</span>。</p>
+          <ul id="bookTracks" class="book-tracks" aria-describedby="bookSwipeHelp"></ul>
+        </section>
+        <article class="reading-page" aria-labelledby="readingChapter">
+          <h2 id="readingChapter" tabindex="-1"></h2>
           <div class="reading-tools">
             <p id="position"></p>
             <button id="findPosition" class="soft" type="button">目前位置</button>
@@ -172,7 +183,7 @@
   <dialog id="dialog" aria-labelledby="syncHeading">
     <form id="syncForm">
       <h2 id="syncHeading">Google 試算表同步</h2>
-      <p>版本 <span id="releaseVersion">2026.12.08.2</span></p>
+      <p>版本 <span id="releaseVersion">2026.12.08.3</span></p>
       <p>在目前的瀏覽器或手機主畫面 App 填入同一組部署網址和同步密鑰，即可共用書架、音檔與播放進度。清空兩欄後儲存即可停用同步。</p>
       <label>Apps Script 部署網址 <input id="endpoint" type="url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" spellcheck="false"></label>
       <label>同步密鑰 <input id="secret" type="password" autocomplete="off"></label>
