@@ -9,7 +9,7 @@
   <link rel="icon" type="image/png" sizes="64x64" href="./icons/brand-64.png">
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-180.png">
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="stylesheet" href="./style.css?v=2026.12.08.1">
+  <link rel="stylesheet" href="./style.css?v=2026.12.08.2">
   <script type="importmap">
     {"imports":{
       "piper-plus":"https://unpkg.com/piper-plus@0.9.1/src/index.js",
@@ -17,7 +17,7 @@
       "onnxruntime-web":"https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.min.mjs"
     }}
   </script>
-  <script type="module" src="./app.js?v=2026.12.08.1"></script>
+  <script type="module" src="./app.js?v=2026.12.08.2"></script>
 </head>
 <body data-view="shelf">
   <div class="shell">
@@ -54,6 +54,14 @@
             <button id="featureRead" class="plain" type="button">閱讀內文</button>
           </div>
           <img class="feature-art" src="./listening-art.webp" alt="" width="640" height="640">
+          <section id="featureTrack" class="feature-track" aria-labelledby="featureTrackName" hidden>
+            <h2 id="featureTrackName"></h2>
+            <p id="featureTrackRange"></p>
+            <dl class="feature-track-facts">
+              <div><dt>生成時間</dt><dd id="featureTrackDate"></dd></div>
+              <div><dt>總長</dt><dd id="featureTrackDuration"></dd></div>
+            </dl>
+          </section>
         </div>
         <div class="shelf-heading">
           <h2 id="shelfHeading">我的書架</h2>
@@ -136,12 +144,16 @@
               <summary>已生成的音檔</summary>
               <select id="savedTracks" aria-label="已生成的音檔"></select>
               <p id="trackDetails"></p>
-              <button id="playerGenerate" class="plain" type="button">生成另一段音檔</button>
+              <div class="track-management">
+                <button id="playerGenerate" class="plain" type="button">生成另一段音檔</button>
+                <button id="deleteTrack" class="plain delete-track" type="button">刪除此音檔</button>
+              </div>
             </details>
           </div>
         </div>
       </section>
       <div class="playback-messages">
+        <p id="audioManagementStatus" class="sync-feedback" role="status"></p>
         <p id="trackSyncStatus" class="sync-feedback" role="status"></p>
         <p id="uploadWakeStatus" class="sync-feedback" role="status"></p>
       </div>
@@ -160,7 +172,7 @@
   <dialog id="dialog" aria-labelledby="syncHeading">
     <form id="syncForm">
       <h2 id="syncHeading">Google 試算表同步</h2>
-      <p>版本 <span id="releaseVersion">2026.12.08.1</span></p>
+      <p>版本 <span id="releaseVersion">2026.12.08.2</span></p>
       <p>在目前的瀏覽器或手機主畫面 App 填入同一組部署網址和同步密鑰，即可共用書架、音檔與播放進度。清空兩欄後儲存即可停用同步。</p>
       <label>Apps Script 部署網址 <input id="endpoint" type="url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" spellcheck="false"></label>
       <label>同步密鑰 <input id="secret" type="password" autocomplete="off"></label>

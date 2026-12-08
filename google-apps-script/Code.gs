@@ -46,7 +46,7 @@ function doPost(event) {
     if (["listEpubs", "getEpub", "putEpub"].includes(request.action)) {
       return handleEpubSync(request, properties);
     }
-    if (["audioList", "audioBookmark", "audioPut", "audioCommit", "audioGet", "audioPosition"].includes(request.action)) {
+    if (["audioList", "audioBookmark", "audioPut", "audioCommit", "audioGet", "audioPosition", "audioDelete"].includes(request.action)) {
       return handleAudioSync(request, properties);
     }
     if (raw.length > 8192) return answer({ ok: false, error: "請求格式錯誤。" });
@@ -130,12 +130,43 @@ function handleEpubSync(request, properties) {
 
 function audioFile(folder, name) {
   const files = folder.getFilesByName(name);
-  return files.hasNext() ? files.next() : null;
+  while (files.hasNext()) {
+    const file = files.next();
+    if (!file.isTrashed()) return file;
+  }
+  return null;
 }
 
 function readAudioJson(folder, name) {
   const file = audioFile(folder, name);
   return file ? JSON.parse(file.getBlob().getDataAsString()) : null;
+}
+
+function readAudioBookmark(folder) {
+  if (!folder) return null;
+  const bookmark = readAudioJson(folder, "position.json");
+  return bookmark && !audioFile(folder, bookmark.id + ".deleted") ? bookmark : null;
+}
+
+function trashAudioClip(folder, id) {
+  const marker = id + ".deleted";
+  if (!audioFile(folder, marker)) folder.createFile(marker, "deleted", MimeType.PLAIN_TEXT);
+
+  const prefix = id + ".";
+  const bookmarkFile = audioFile(folder, "position.json");
+  const bookmark = bookmarkFile && JSON.parse(bookmarkFile.getBlob().getDataAsString());
+  const targets = [];
+  const files = folder.getFiles();
+  while (files.hasNext()) {
+    const file = files.next();
+    if (file.isTrashed()) continue;
+    const name = file.getName();
+    if (name === id + ".json" || (name.startsWith(prefix) && /^\d+$/.test(name.slice(prefix.length)))) {
+      targets.push(file);
+    }
+  }
+  for (const file of targets) file.setTrashed(true);
+  if (bookmark?.id === id) bookmarkFile.setTrashed(true);
 }
 
 function handleAudioSync(request, properties) {
@@ -149,31 +180,46 @@ function handleAudioSync(request, properties) {
   const root = DriveApp.getFolderById(folderId);
   const folderName = "audio-" + bookId;
   const lock = LockService.getScriptLock();
-  const writing = ["audioPut", "audioCommit", "audioPosition"].includes(action);
+  const writing = ["audioPut", "audioCommit", "audioPosition", "audioDelete"].includes(action);
   if (writing) lock.waitLock(5000);
   try {
     const matches = root.getFoldersByName(folderName);
     const folder = matches.hasNext() ? matches.next() : writing ? root.createFolder(folderName) : null;
+    if (action === "audioDelete") {
+      trashAudioClip(folder, id);
+      return answer({ ok: true, deleted: true });
+    }
     if (action === "audioBookmark") {
-      return answer({ ok: true, position: folder && readAudioJson(folder, "position.json") });
+      return answer({ ok: true, position: readAudioBookmark(folder) });
     }
     if (action === "audioList") {
       const clips = [];
+      const deletedIds = new Set();
       if (folder) {
+        const manifests = [];
         const files = folder.getFiles();
         while (files.hasNext()) {
           const file = files.next();
-          if (/^[a-f0-9-]{36}\.json$/.test(file.getName())) clips.push(JSON.parse(file.getBlob().getDataAsString()));
+          if (file.isTrashed()) continue;
+          const name = file.getName();
+          if (/^[a-f0-9-]{36}\.deleted$/.test(name)) deletedIds.add(name.slice(0, 36));
+          else if (/^[a-f0-9-]{36}\.json$/.test(name)) manifests.push(file);
+        }
+        for (const file of manifests) {
+          if (!deletedIds.has(file.getName().slice(0, 36))) clips.push(JSON.parse(file.getBlob().getDataAsString()));
         }
       }
-      return answer({ ok: true, clips, position: folder && readAudioJson(folder, "position.json") });
+      return answer({ ok: true, clips, deletedIds: [...deletedIds], position: readAudioBookmark(folder) });
+    }
+    if (folder && audioFile(folder, id + ".deleted")) {
+      return answer({ ok: false, error: "此音檔已從雲端刪除。" });
     }
     if (action === "audioPosition") {
       if (!Number.isFinite(position?.seconds) || position.seconds < 0 || position.seconds > 7200 ||
           !Number.isSafeInteger(position.updatedAt) || position.updatedAt <= 0 || position.updatedAt > Date.now() + 300000) {
         return answer({ ok: false, error: "音檔進度格式或裝置時間有誤。" });
       }
-      const previous = readAudioJson(folder, "position.json");
+      const previous = readAudioBookmark(folder);
       if (!previous || position.updatedAt > previous.updatedAt) {
         const text = JSON.stringify({ id, seconds: position.seconds, updatedAt: position.updatedAt });
         const existing = audioFile(folder, "position.json");

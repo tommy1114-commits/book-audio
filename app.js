@@ -94,7 +94,9 @@ function updateTrackAvailability() {
   $("featureProgressLine").hidden = !ready;
   set("featureLabel", ready ? "上次聽到" : "目前書籍");
   set("featureAction", ready ? "繼續播放" : "生成音檔");
-  if (!ready && book) set("featureChapter", book.sections[position.section].title);
+  $("featureChapter").hidden = ready;
+  if (!ready && book) set("featureChapter", chapterDisplayTitle(book, position.section));
+  updateFeatureTrack();
   updateMiniPlayer();
 }
 
@@ -169,7 +171,7 @@ function display() {
   $("chapter").value = position.section;
   const section = book.sections[position.section];
   set("readingChapter", section.title);
-  if (!track) set("featureChapter", section.title);
+  if (!track) set("featureChapter", chapterDisplayTitle(book, position.section));
   const text = $("chapterText");
   const chapterChanged = shownSection !== section;
   const focusedInText = text.contains(document.activeElement);
@@ -311,11 +313,35 @@ function formatTrackDate(createdAt) {
   }) : "";
 }
 
-function describeTrack(prepared) {
+function chapterDisplayTitle(entry, index) {
+  const title = entry.sections[index]?.title?.trim();
+  if (!title) return "第 " + (index + 1) + " 章";
+  return /^\d+$/.test(title) ? "第 " + title + " 章" : title;
+}
+
+function describeTrackRange(entry, prepared) {
   const first = prepared.cues[0];
   const last = prepared.cues.at(-1);
-  const location = cue => book.sections[cue.section].title + " · 第 " + (cue.chunk + 1) + " 段";
-  const range = first === last ? location(first) : location(first) + " ～ " + location(last);
+  const paragraph = cue => "第 " + (cue.chunk + 1) + " 段";
+  const title = chapterDisplayTitle(entry, first.section);
+  const start = title + " · " + paragraph(first);
+  if (first === last) return start;
+  if (first.section === last.section) return start + " ～ " + paragraph(last);
+  return start + " ～ " + chapterDisplayTitle(entry, last.section) + " · " + paragraph(last);
+}
+
+function updateFeatureTrack() {
+  $("featureTrack").hidden = !track;
+  if (!track) return;
+  const first = track.cues[0];
+  set("featureTrackName", chapterDisplayTitle(book, first.section) + "音檔");
+  set("featureTrackRange", describeTrackRange(book, track));
+  set("featureTrackDate", formatTrackDate(track.createdAt) || "未記錄");
+  set("featureTrackDuration", timeLabel(trackLengthSeconds(track)));
+}
+
+function describeTrack(prepared) {
+  const range = describeTrackRange(book, prepared);
   const seconds = Math.floor(trackLengthSeconds(prepared));
   const duration = Math.floor(seconds / 60) + " 分 " + (seconds % 60) + " 秒";
   const voice = prepared.voice ? "Google · " + prepared.voice : "裝置語音";
@@ -360,6 +386,56 @@ function showTracks() {
 
 $("savedTracks").onchange = () => attachTrack(tracks.get($("savedTracks").value));
 
+async function forgetTracks(entry, ids) {
+  for (const id of ids) await storeRequest("audio", "delete", id);
+  if (book === entry) {
+    if (ids.has(track?.id)) releaseTrack();
+    for (const id of ids) tracks.delete(id);
+  }
+  for (const id of ids) localStorage.removeItem("trackProgress:" + id);
+  const selectedKey = "selectedTrack:" + entry.id;
+  const positionKey = "cloudTrackPosition:" + entry.id;
+  if (ids.has(readLocal(selectedKey, null))) localStorage.removeItem(selectedKey);
+  if (ids.has(readLocal(positionKey, null)?.id)) localStorage.removeItem(positionKey);
+
+  if (book === entry) {
+    showTracks();
+    if (currentView === "player" && !track) showView("reader");
+  }
+}
+
+$("deleteTrack").onclick = () => {
+  const entry = book;
+  const selected = track;
+  if (!entry || !selected) return;
+  const credentials = config;
+  const cloud = Boolean(selected.bookId && credentials.endpoint);
+  const scope = cloud ? "這會從此裝置和 Google Drive 移除。其他裝置同步後也會移除此音檔。" : "這會移除此裝置上的音檔副本。";
+  if (!window.confirm("刪除這段音檔？\n" + scope)) return;
+
+  $("deleteTrack").disabled = true;
+  set("audioManagementStatus", cloud ? "正在刪除雲端音檔…" : "正在刪除這台裝置的音檔…");
+  const operation = async () => {
+    try {
+      if (cloud) {
+        if (config !== credentials) throw new Error("同步設定已變更，請再試一次。");
+        const result = await libraryRequest(credentials, "audioDelete", { bookId: entry.id, id: selected.id });
+        if (result.deleted !== true) throw new Error("請更新 Apps Script 部署後再試。");
+      }
+      await forgetTracks(entry, new Set([selected.id]));
+      if (book === entry) {
+        showTrackSyncStatus("");
+        set("audioManagementStatus", cloud ? "已刪除此裝置和雲端的音檔。" : "已刪除此裝置的音檔。");
+      }
+    } catch (error) {
+      if (book === entry) set("audioManagementStatus", "音檔刪除未完成。請再試一次。 " + error.message);
+    } finally {
+      $("deleteTrack").disabled = false;
+    }
+  };
+  audioSyncQueue = audioSyncQueue.then(operation, operation);
+};
+
 async function openBook(entry) {
   if (book?.id === entry.id) return;
   if (book) {
@@ -381,7 +457,7 @@ async function openBook(entry) {
   set("miniTitle", entry.title);
   set("author", entry.author);
   clearCloudVoices();
-  for (const id of ["syncStatus", "audioStatus"]) set(id, "");
+  for (const id of ["syncStatus", "audioStatus", "audioManagementStatus"]) set(id, "");
   showTrackSyncStatus("");
   $("chapter").replaceChildren(...entry.sections.map((section, index) => new Option(section.title, index)));
   display();
@@ -601,11 +677,17 @@ function syncAudio(entry) {
     if (book !== entry || config !== credentials) return;
     syncingAudioEntry = entry;
     try {
-      const { clips, position: remote } = await libraryRequest(credentials, "audioList", { bookId: entry.id });
+      const { clips, deletedIds = [], position: remote } = await libraryRequest(credentials, "audioList", { bookId: entry.id });
       if (book !== entry || config !== credentials) return;
-      if (!Array.isArray(clips)) throw new Error("雲端音檔清單格式不正確。");
+      if (!Array.isArray(clips) || !Array.isArray(deletedIds)) throw new Error("雲端音檔清單格式不正確。");
+      const deleted = new Set(deletedIds.filter(id => typeof id === "string" && /^[a-f0-9-]{36}$/.test(id)));
+      const localBookmark = readLocal("cloudTrackPosition:" + entry.id, null);
+      const localSelection = readLocal("selectedTrack:" + entry.id, null);
+      const removed = new Set([...deleted].filter(id => tracks.has(id) || localBookmark?.id === id || localSelection === id));
+      if (removed.size) await forgetTracks(entry, removed);
+      if (book !== entry || config !== credentials) return;
       const remoteIds = new Set(clips.map(item => item?.id));
-      const available = clips.filter(item => validCloudClip(entry, item));
+      const available = clips.filter(item => validCloudClip(entry, item) && !deleted.has(item.id));
       available.sort((a, b) => Number(b.id === remote?.id) - Number(a.id === remote?.id));
       for (const item of available) {
         if (book !== entry || config !== credentials) return;
@@ -625,11 +707,11 @@ function syncAudio(entry) {
       }
       for (const prepared of tracks.values()) {
         if (book !== entry || config !== credentials) return;
-        if (!prepared.bookId || remoteIds.has(prepared.id)) continue;
+        if (!prepared.bookId || remoteIds.has(prepared.id) || deleted.has(prepared.id)) continue;
         showTrackSyncStatus("正在上傳音檔。請保持網頁開啟，直到顯示「音檔已同步」。", true);
         await uploadAudio(credentials, prepared);
       }
-      if (book === entry && config === credentials && tracks.size) showTrackSyncStatus("音檔已同步。");
+      if (book === entry && config === credentials) showTrackSyncStatus(tracks.size ? "音檔已同步。" : "");
     } catch (error) {
       if (book === entry && config === credentials) showTrackSyncStatus("音檔同步未完成。 " + error.message);
     } finally {
@@ -1004,7 +1086,7 @@ function updateTrackControls() {
   if (track && book) {
     const chapter = book.sections[trackPosition(track, elapsed).section]?.title || "";
     if ($("playerChapter").textContent !== chapter) set("playerChapter", chapter);
-    if ($("featureChapter").textContent !== chapter) set("featureChapter", chapter);
+
   }
 }
 

@@ -157,6 +157,21 @@ body[data-view="player"] .wordmark { grid-column: 2; }
   justify-self: center;
   pointer-events: none;
 }
+.feature-track {
+  grid-column: 1 / -1;
+  z-index: 1;
+  min-inline-size: 0;
+  margin-block-start: .85rem;
+  padding: .75rem .9rem;
+  border-radius: 1rem;
+  background: #f8effd;
+}
+.feature-track h2 { font-size: 1.1rem; text-wrap: wrap; }
+.feature-track p { margin-block: .22rem; font-size: .93rem; }
+.feature-track-facts { display: flex; flex-wrap: wrap; gap: .2rem 1.05rem; margin: .35rem 0 0; }
+.feature-track-facts div { display: flex; gap: .4rem; }
+.feature-track-facts dt { color: var(--subtle); font-size: .84rem; }
+.feature-track-facts dd { margin: 0; font-size: .87rem; font-variant-numeric: tabular-nums; }
 .feature-progress {
   display: flex;
   max-inline-size: 21rem;
@@ -320,6 +335,8 @@ summary { min-block-size: 2.75rem; padding: .7rem .15rem; font-weight: 750; curs
 .track-list { margin-block-start: 1.15rem; border-block-start: 1px solid var(--line); text-align: start; }
 .track-list select { inline-size: 100%; text-overflow: ellipsis; }
 .track-list p { margin-block: .45rem; font-size: .92rem; }
+.track-management { display: flex; flex-wrap: wrap; gap: .4rem; }
+.delete-track { color: #8b3154; }
 .playback-messages:has(p:not(:empty)) { margin-block-start: .5rem; padding: .15rem .55rem; }
 #trackSyncStatus.is-uploading { font-weight: 750; }
 
@@ -378,6 +395,9 @@ dialog input { inline-size: 100%; }
   .feature { position: relative; grid-template-columns: minmax(0, 1fr); min-block-size: 13rem; overflow: hidden; }
   .feature-copy h1, .feature-chapter, .empty-feature .feature-copy p { max-inline-size: 65%; }
   .feature-art { position: absolute; inset: auto -.4rem .25rem auto; inline-size: 44%; }
+  .feature:has(.feature-track:not([hidden])) .feature-art { inset: .65rem -.4rem auto auto; }
+  .feature:has(.feature-track:not([hidden])) .feature-copy { min-block-size: 9rem; }
+  .feature-track-facts div { flex-wrap: wrap; }
   .feature-progress { max-inline-size: 64%; }
   .feature-copy .plain { padding-inline: .55rem; }
   body[data-view="reader"] .wordmark { font-size: 1.1rem; }
