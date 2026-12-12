@@ -315,9 +315,6 @@ function releaseTrack() {
   saveTrackProgress(true);
   pauseAudio();
   track = undefined;
-  nextPlayback = undefined;
-  dismissedNextTrack = undefined;
-  updateNextTrackPrompt();
   audio.removeAttribute("src");
   audio.load();
   $("savedAudio").hidden = true;
@@ -376,6 +373,7 @@ function describeTrack(prepared) {
 function attachTrack(prepared) {
   releaseTrack();
   track = prepared;
+  if (nextPlayback?.prepared === prepared) nextPlayback = undefined;
   awaitingTrackResume = true;
   lastStoredTrackSecond = -1;
   saveAudioPreference("selectedTrack:" + book.id, track.id);
@@ -582,6 +580,7 @@ function showTracks() {
     const selected = tracks.get(readLocal("selectedTrack:" + book.id, ""));
     attachTrack(selected || available[0]);
   }
+  updateNextTrackPrompt();
 }
 
 $("savedTracks").onchange = () => attachTrack(tracks.get($("savedTracks").value));
@@ -591,10 +590,7 @@ async function forgetTracks(entry, ids) {
   if (book === entry) {
     if (ids.has(track?.id)) releaseTrack();
     for (const id of ids) tracks.delete(id);
-    if (ids.has(nextPlayback?.prepared?.id)) {
-      nextPlayback = undefined;
-      updateNextTrackPrompt();
-    }
+    if (ids.has(nextPlayback?.from.id) || ids.has(nextPlayback?.prepared?.id)) nextPlayback = undefined;
   }
   for (const id of ids) localStorage.removeItem("trackProgress:" + id);
   const selectedKey = "selectedTrack:" + entry.id;
@@ -656,6 +652,8 @@ async function openBook(entry) {
   generation?.abort();
   releaseTrack();
   tracks = new Map();
+  nextPlayback = undefined;
+  dismissedNextTrack = undefined;
   book = entry;
   readingCachedTracks = true;
   showTracks();
@@ -1204,14 +1202,46 @@ function prepareCompletionSound() {
   };
 }
 
+function newestAudioTrack() {
+  let newest;
+  for (const candidate of tracks.values()) {
+    if (!newest || (candidate.createdAt || 0) >= (newest.createdAt || 0)) newest = candidate;
+  }
+  return newest;
+}
+
 function updateNextTrackPrompt() {
-  const available = Boolean(track && book.sections[track.next.section] && dismissedNextTrack !== track);
-  const queued = nextPlayback?.from === track ? nextPlayback : undefined;
-  $("nextTrackPrompt").hidden = !available;
-  $("queueNextTrack").hidden = Boolean(queued && !queued.failed);
-  $("dismissNextTrack").hidden = Boolean(queued && !queued.failed);
+  const newest = newestAudioTrack();
+  const queued = nextPlayback && (nextPlayback.from === newest || nextPlayback.prepared === newest)
+    ? nextPlayback : undefined;
+  const hasNext = Boolean(newest && book.sections[newest.next.section]?.chunks[newest.next.chunk]);
+  const canOffer = hasNext && dismissedNextTrack !== newest;
+  const preparing = Boolean(queued && !queued.failed);
+  $("nextTrackPrompt").hidden = !canOffer && !preparing;
+  $("queueNextTrack").hidden = !canOffer || preparing;
+  $("dismissNextTrack").hidden = !canOffer || preparing;
   $("queueNextTrack").disabled = Boolean(generation);
-  set("nextTrackStatus", available ? (queued?.message || "要先生成接下來約 10 分鐘的音檔嗎？") : "");
+  const ready = queued?.prepared && queued.from === track
+    ? "下一段已就緒，這段播完後會接著播放。" : queued?.message;
+  set("nextTrackStatus", ready || (canOffer ? "要從這本書最新生成的音檔結尾，接著準備約 10 分鐘嗎？" : ""));
+}
+
+$("cancelAudioStart").onclick = () => $("audioStartDialog").close();
+
+function confirmAudioStart(entry, start, minutes, onConfirm) {
+  const text = entry?.sections[start?.section]?.chunks[start?.chunk];
+  if (!text) return;
+  const excerpt = [...text.replace(/\s+/g, " ").trim()];
+  set("audioStartLocation", chapterDisplayTitle(entry, start.section) + " · 第 " + (start.chunk + 1) + " 段");
+  set("audioStartExcerpt", excerpt.slice(0, 160).join("") + (excerpt.length > 160 ? "…" : ""));
+  set("confirmAudioStart", "確認生成約 " + minutes + " 分鐘");
+  const dialog = $("audioStartDialog");
+  $("audioStartForm").onsubmit = event => {
+    event.preventDefault();
+    dialog.close();
+    if (book === entry && !generation) onConfirm();
+  };
+  dialog.showModal();
 }
 
 function playQueuedTrack() {
@@ -1227,28 +1257,37 @@ function playQueuedTrack() {
 }
 
 $("dismissNextTrack").onclick = () => {
-  dismissedNextTrack = track;
-  nextPlayback = undefined;
+  dismissedNextTrack = newestAudioTrack();
   updateNextTrackPrompt();
 };
 
-$("queueNextTrack").onclick = () => {
-  if (!track || generation || !book.sections[track.next.section]) return;
-  const queued = { from: track, message: "正在準備下一段，可繼續播放這一段。" };
-  nextPlayback = queued;
-  const cached = [...tracks.values()].find(candidate => {
-    if (candidate === track) return false;
-    const first = candidate.cues[0];
-    return candidate.voice === track.voice && first.section === track.next.section && first.chunk === track.next.chunk;
+function confirmNextTrack() {
+  const from = newestAudioTrack();
+  if (!from || generation) return;
+  const start = { ...from.next };
+  confirmAudioStart(book, start, 10, () => {
+    if (newestAudioTrack() !== from) {
+      confirmNextTrack();
+      return;
+    }
+    const queued = { from, message: "正在準備下一段，可繼續播放目前的音檔。" };
+    nextPlayback = queued;
+    const cached = [...tracks.values()].find(candidate => {
+      if (candidate === from || candidate.voice !== from.voice) return false;
+      const first = candidate.cues[0];
+      return first.section === start.section && first.chunk === start.chunk;
+    });
+    if (cached) finishNextTrack(queued, cached);
+    else void generateAudio(start, 10, queued);
   });
-  if (cached) finishNextTrack(queued, cached);
-  else void generateAudio(track.next, 10, queued);
-};
+}
+
+$("queueNextTrack").onclick = confirmNextTrack;
 
 function finishNextTrack(queued, prepared) {
   if (nextPlayback !== queued) return;
   queued.prepared = prepared;
-  queued.message = "下一段已就緒，這段播完後會接著播放。";
+  queued.message = "下一段已就緒，可在「已生成的音檔」開啟。";
   updateNextTrackPrompt();
   if (audio.ended) playQueuedTrack();
 }
@@ -1260,9 +1299,13 @@ $("prepare").onclick = () => {
     set("audioStatus", "正在取消生成…");
     return;
   }
-  clearVoicePreview();
-  pauseAudio();
-  void generateAudio(position, Number($("length").value));
+  const start = { ...position };
+  const minutes = Number($("length").value);
+  confirmAudioStart(book, start, minutes, () => {
+    clearVoicePreview();
+    pauseAudio();
+    void generateAudio(start, minutes);
+  });
 };
 
 async function generateAudio(start, minutes, queued) {

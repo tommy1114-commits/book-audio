@@ -473,6 +473,12 @@ dialog::backdrop { background: #34183c57; }
 dialog h2 { margin-block-end: .55rem; }
 dialog label { display: grid; gap: .2rem; margin-block-start: .8rem; font-weight: 700; }
 dialog input { inline-size: 100%; }
+#audioStartExcerpt {
+  margin: .55rem 0 0;
+  padding: .65rem .8rem;
+  border-inline-start: .2rem solid var(--lavender-strong);
+  overflow-wrap: anywhere;
+}
 .visually-hidden { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 @media (min-width: 56rem) {
