@@ -9,7 +9,7 @@
   <link rel="icon" type="image/png" sizes="64x64" href="./icons/brand-64.png">
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-180.png">
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="stylesheet" href="./style.css?v=2026.12.08.4">
+  <link rel="stylesheet" href="./style.css?v=2026.12.12.1">
   <script type="importmap">
     {"imports":{
       "piper-plus":"https://unpkg.com/piper-plus@0.9.1/src/index.js",
@@ -17,7 +17,7 @@
       "onnxruntime-web":"https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.min.mjs"
     }}
   </script>
-  <script type="module" src="./app.js?v=2026.12.08.4"></script>
+  <script type="module" src="./app.js?v=2026.12.12.1"></script>
 </head>
 <body data-view="shelf">
   <div class="shell">
@@ -164,6 +164,11 @@
         </div>
       </section>
       <div class="playback-messages">
+        <div id="nextTrackPrompt" hidden>
+          <p id="nextTrackStatus" role="status"></p>
+          <button id="queueNextTrack" class="primary" type="button">先生成下一段</button>
+          <button id="dismissNextTrack" class="soft" type="button">先不用</button>
+        </div>
         <p id="audioManagementStatus" class="sync-feedback" role="status"></p>
         <p id="trackSyncStatus" class="sync-feedback" role="status"></p>
         <p id="uploadWakeStatus" class="sync-feedback" role="status"></p>
@@ -184,7 +189,7 @@
   <dialog id="dialog" aria-labelledby="syncHeading">
     <form id="syncForm">
       <h2 id="syncHeading">Google 試算表同步</h2>
-      <p>版本 <span id="releaseVersion">2026.12.08.4</span></p>
+      <p>版本 <span id="releaseVersion">2026.12.12.1</span></p>
       <p>在目前的瀏覽器或手機主畫面 App 填入同一組部署網址和同步密鑰，即可共用書架、音檔與播放進度。清空兩欄後儲存即可停用同步。</p>
       <label>Apps Script 部署網址 <input id="endpoint" type="url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" spellcheck="false"></label>
       <label>同步密鑰 <input id="secret" type="password" autocomplete="off"></label>

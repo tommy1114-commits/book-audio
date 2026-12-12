@@ -33,6 +33,8 @@ let awaitingTrackResume = false;
 let lastStoredTrackSecond = -1;
 let objectUrl;
 let generation;
+let nextPlayback;
+let dismissedNextTrack;
 let syncTimer;
 let lastSavedSecond = 0;
 let shownSection;
@@ -313,6 +315,9 @@ function releaseTrack() {
   saveTrackProgress(true);
   pauseAudio();
   track = undefined;
+  nextPlayback = undefined;
+  dismissedNextTrack = undefined;
+  updateNextTrackPrompt();
   audio.removeAttribute("src");
   audio.load();
   $("savedAudio").hidden = true;
@@ -386,6 +391,7 @@ function attachTrack(prepared) {
   $("savedAudio").hidden = false;
   updateTrackAvailability();
   updateBookTrackSelection();
+  updateNextTrackPrompt();
 }
 
 const bookTrackList = $("bookTracks");
@@ -585,6 +591,10 @@ async function forgetTracks(entry, ids) {
   if (book === entry) {
     if (ids.has(track?.id)) releaseTrack();
     for (const id of ids) tracks.delete(id);
+    if (ids.has(nextPlayback?.prepared?.id)) {
+      nextPlayback = undefined;
+      updateNextTrackPrompt();
+    }
   }
   for (const id of ids) localStorage.removeItem("trackProgress:" + id);
   const selectedKey = "selectedTrack:" + entry.id;
@@ -1194,28 +1204,94 @@ function prepareCompletionSound() {
   };
 }
 
-$("prepare").onclick = async () => {
+function updateNextTrackPrompt() {
+  const available = Boolean(track && book.sections[track.next.section] && dismissedNextTrack !== track);
+  const queued = nextPlayback?.from === track ? nextPlayback : undefined;
+  $("nextTrackPrompt").hidden = !available;
+  $("queueNextTrack").hidden = Boolean(queued && !queued.failed);
+  $("dismissNextTrack").hidden = Boolean(queued && !queued.failed);
+  $("queueNextTrack").disabled = Boolean(generation);
+  set("nextTrackStatus", available ? (queued?.message || "要先生成接下來約 10 分鐘的音檔嗎？") : "");
+}
+
+function playQueuedTrack() {
+  const queued = nextPlayback;
+  if (!queued?.prepared || queued.from !== track || !audio.ended || !tracks.has(queued.prepared.id)) return false;
+  saveAudioPreference("trackProgress:" + queued.prepared.id, 0);
+  attachTrack(tracks.get(queued.prepared.id));
+  const selected = track;
+  void audio.play().catch(error => {
+    if (track === selected && error.name !== "AbortError") set("trackStatus", "下一段已就緒，請按播放繼續。");
+  });
+  return true;
+}
+
+$("dismissNextTrack").onclick = () => {
+  dismissedNextTrack = track;
+  nextPlayback = undefined;
+  updateNextTrackPrompt();
+};
+
+$("queueNextTrack").onclick = () => {
+  if (!track || generation || !book.sections[track.next.section]) return;
+  const queued = { from: track, message: "正在準備下一段，可繼續播放這一段。" };
+  nextPlayback = queued;
+  const cached = [...tracks.values()].find(candidate => {
+    if (candidate === track) return false;
+    const first = candidate.cues[0];
+    return candidate.voice === track.voice && first.section === track.next.section && first.chunk === track.next.chunk;
+  });
+  if (cached) finishNextTrack(queued, cached);
+  else void generateAudio(track.next, 10, queued);
+};
+
+function finishNextTrack(queued, prepared) {
+  if (nextPlayback !== queued) return;
+  queued.prepared = prepared;
+  queued.message = "下一段已就緒，這段播完後會接著播放。";
+  updateNextTrackPrompt();
+  if (audio.ended) playQueuedTrack();
+}
+
+$("prepare").onclick = () => {
   if (generation) {
     generation.abort();
     void updateAudioWakeLock();
     set("audioStatus", "正在取消生成…");
     return;
   }
-  const entry = book;
-  const voice = cloudVoices.find(voice => voice.name === $("audioVoice").value);
-  const completionSound = voice ? prepareCompletionSound() : undefined;
-  let completed = false;
-  const credentials = config;
   clearVoicePreview();
   pauseAudio();
+  void generateAudio(position, Number($("length").value));
+};
+
+async function generateAudio(start, minutes, queued) {
+  const entry = book;
+  const voiceName = queued ? queued.from.voice : $("audioVoice").value;
+  const credentials = config;
+  const completionSound = !queued && voiceName ? prepareCompletionSound() : undefined;
   const controller = new AbortController();
   generation = controller;
   void updateAudioWakeLock();
   set("prepare", "取消生成");
+  updateNextTrackPrompt();
+  const progress = message => {
+    if (entry !== book || controller.signal.aborted) return;
+    if (!queued) set("audioStatus", message);
+    else if (nextPlayback === queued) {
+      queued.message = "下一段 · " + message;
+      updateNextTrackPrompt();
+    }
+  };
   try {
-    const prepared = await renderTrack(entry, position, Number($("length").value), controller.signal, message => {
-      if (!controller.signal.aborted) set("audioStatus", message);
-    }, voice ? {
+    let voice = cloudVoices.find(item => item.name === voiceName);
+    if (voiceName && !voice) {
+      const available = await fetchCloudVoices(credentials, entry.language);
+      controller.signal.throwIfAborted();
+      voice = available.find(item => item.name === voiceName);
+      if (!voice) throw new Error("目前無法使用這段音檔的 Google 聲音。");
+    }
+    const prepared = await renderTrack(entry, start, minutes, controller.signal, progress, voice ? {
       name: voice.name,
       batch: (texts, signal) => synthesizeCloudBatch(credentials, voice, texts, signal),
     } : undefined);
@@ -1227,24 +1303,32 @@ $("prepare").onclick = async () => {
       tracks.set(prepared.id, prepared);
       const keepPlaying = !audio.paused;
       showTracks();
-      if (!keepPlaying && track !== prepared) attachTrack(prepared);
-      set("audioStatus", "音檔已就緒，可開啟播放器。");
-      completed = true;
-      completionSound?.(true);
+      if (queued) finishNextTrack(queued, prepared);
+      else {
+        if (!keepPlaying && track !== prepared) attachTrack(prepared);
+        set("audioStatus", "音檔已就緒，可開啟播放器。");
+        completionSound?.(true);
+      }
     }
     await storeRequest("audio", "put", prepared).catch(() => {
       if (entry === book) set("audioStatus", "音檔可在這次工作階段播放。瀏覽器空間不足，無法保留快取。");
     });
     void syncAudio(entry);
   } catch (error) {
-    if (entry === book) set("audioStatus", controller.signal.aborted ? "已取消生成。" : "無法生成音檔。 " + error.message);
+    completionSound?.(false);
+    if (entry !== book) return;
+    if (!queued) set("audioStatus", controller.signal.aborted ? "已取消生成。" : "無法生成音檔。 " + error.message);
+    else if (nextPlayback === queued) {
+      queued.failed = true;
+      queued.message = controller.signal.aborted ? "已取消準備下一段。" : "下一段生成失敗，可再試一次。 " + error.message;
+    }
   } finally {
-    if (!completed) completionSound?.(false);
     generation = undefined;
     void updateAudioWakeLock();
     set("prepare", "生成音檔");
+    updateNextTrackPrompt();
   }
-};
+}
 
 function saveAudioPreference(key, value) {
   try { localStorage.setItem(key, JSON.stringify(value)); }
@@ -1366,14 +1450,15 @@ audio.onseeking = () => { if (!audio.paused) saveAudio(true); };
 audio.onseeked = () => saveTrackProgress(true);
 audio.onended = () => {
   updateTrackControls();
-  if (!track) return;
+  if (!track || !audio.ended) return;
   saveAudioPreference("trackProgress:" + track.id, 0);
   publishTrackPosition(0, true);
   audioActive = false;
   if (track.next.section < book.sections.length) {
     const next = track.next;
     remember(next, true);
-    set("audioStatus", "這段音檔已播完。解鎖後可生成下一段。");
+    if (playQueuedTrack()) return;
+    set("audioStatus", nextPlayback?.from === track ? "" : "這段音檔已播完，可準備下一段。");
   } else {
     const final = trackPosition(track, audio.duration);
     remember(final, true);
