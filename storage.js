@@ -1,5 +1,5 @@
 const database = new Promise((resolve, reject) => {
-  const request = indexedDB.open("listening-shelf", 3);
+  const request = indexedDB.open("listening-shelf", 4);
   request.onupgradeneeded = event => {
     if (event.oldVersion < 1) {
       request.result.createObjectStore("books", { keyPath: "id" });
@@ -7,6 +7,7 @@ const database = new Promise((resolve, reject) => {
     }
     if (event.oldVersion < 2) request.transaction.objectStore("audio").createIndex("bookId", "bookId");
     if (event.oldVersion < 3) request.result.createObjectStore("pendingEpub", { keyPath: "id" });
+    if (event.oldVersion < 4) request.result.createObjectStore("productions", { keyPath: "id" });
   };
   request.onsuccess = () => {
     request.result.onversionchange = () => request.result.close();

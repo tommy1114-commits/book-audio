@@ -1,8 +1,9 @@
 import { readEpub } from "./epub.js";
 import { EPUB_SYNC_LIMIT, libraryRequest, encodeEpub, decodeEpub, uploadAudio, downloadAudio } from "./library-sync.js";
-import { readLocal, storeRequest } from "./storage.js";
-import { renderTrack, trackPosition, trackTime, trackVersion } from "./audio.js";
-import { fetchCloudVoices, synthesizeCloudBatch } from "./cloud-voice.js";
+import { readLocal, storeRequest } from "./storage.js?v=2026.12.12.3";
+import { renderTrack, trackPosition, trackTime, trackVersion } from "./audio.js?v=2026.12.12.3";
+import { fetchCloudVoices, synthesizeCloudBatch } from "./cloud-voice.js?v=2026.12.12.3";
+import { setupProduction } from "./production.js?v=2026.12.12.3";
 
 const $ = id => document.getElementById(id);
 const audio = $("audio");
@@ -33,6 +34,7 @@ let awaitingTrackResume = false;
 let lastStoredTrackSecond = -1;
 let objectUrl;
 let generation;
+let activeProduction;
 let nextPlayback;
 let dismissedNextTrack;
 let syncTimer;
@@ -526,7 +528,7 @@ function renderBookTracks(available) {
     const info = document.createElement("span");
     info.className = "book-track-info";
     const title = document.createElement("strong");
-    title.textContent = chapterDisplayTitle(book, prepared.cues[0].section) + "音檔";
+    title.textContent = prepared.production?.title || chapterDisplayTitle(book, prepared.cues[0].section) + "音檔";
     const range = document.createElement("span");
     range.textContent = describeTrackRange(book, prepared);
     const details = document.createElement("span");
@@ -571,7 +573,7 @@ function showTracks() {
   $("savedTracks").replaceChildren(...available.map(prepared => {
     const first = prepared.cues[0];
     const duration = timeLabel(trackLengthSeconds(prepared));
-    const primary = "第 " + (first.section + 1) + " 章 · 第 " + (first.chunk + 1) + " 段起 · " + duration;
+    const primary = (prepared.production?.title ? prepared.production.title + " · " : "") + "第 " + (first.section + 1) + " 章 · 第 " + (first.chunk + 1) + " 段起 · " + duration;
     const date = formatTrackDate(prepared.createdAt);
     return new Option(date ? primary + " · " + date : primary, prepared.id);
   }));
@@ -655,6 +657,7 @@ async function openBook(entry) {
   nextPlayback = undefined;
   dismissedNextTrack = undefined;
   book = entry;
+  void openProduction(entry);
   readingCachedTracks = true;
   showTracks();
   position = validPosition(entry, positions[entry.id]) ? positions[entry.id] : newPosition();
@@ -1012,6 +1015,8 @@ $("file").onchange = async () => {
     await storeRequest("books", "put", imported);
     if (!books.some(entry => entry.id === imported.id)) books.unshift(imported);
     await openBook(books.find(entry => entry.id === imported.id));
+    showView("reader");
+    $("productionOptions").open = true;
     const localSuccess = "已匯入「" + imported.title + "」，可開始閱讀或生成音檔。";
     if (file.size > EPUB_SYNC_LIMIT) {
       set("libraryStatus", localSuccess + " 此 EPUB 超過 10 MB，僅儲存在這台裝置。");
@@ -1214,7 +1219,7 @@ function updateNextTrackPrompt() {
   const newest = newestAudioTrack();
   const queued = nextPlayback && (nextPlayback.from === newest || nextPlayback.prepared === newest)
     ? nextPlayback : undefined;
-  const hasNext = Boolean(newest && book.sections[newest.next.section]?.chunks[newest.next.chunk]);
+  const hasNext = Boolean(newest && !newest.production && book.sections[newest.next.section]?.chunks[newest.next.chunk]);
   const canOffer = hasNext && dismissedNextTrack !== newest;
   const preparing = Boolean(queued && !queued.failed);
   $("nextTrackPrompt").hidden = !canOffer && !preparing;
@@ -1263,7 +1268,7 @@ $("dismissNextTrack").onclick = () => {
 
 function confirmNextTrack() {
   const from = newestAudioTrack();
-  if (!from || generation) return;
+  if (!from || from.production || generation) return;
   const start = { ...from.next };
   confirmAudioStart(book, start, 10, () => {
     if (newestAudioTrack() !== from) {
@@ -1308,19 +1313,40 @@ $("prepare").onclick = () => {
   });
 };
 
-async function generateAudio(start, minutes, queued) {
+const openProduction = setupProduction(() => config, (entry, part, voice) => {
+  if (book !== entry) return;
+  if (generation) { set("productionAudioStatus", "有音檔正在生成，請等它完成或先取消。"); return; }
+  confirmAudioStart(entry, part.start, Math.max(1, Math.round(part.minutes)), () => {
+    clearVoicePreview();
+    pauseAudio();
+    void generateAudio(part.start, part.minutes, undefined, { part, voice });
+  });
+}, () => {
+  if (!activeProduction || activeProduction !== book || !generation) return false;
+  generation.abort();
+  set("productionAudioStatus", "正在取消生成…");
+  return true;
+});
+
+async function generateAudio(start, minutes, queued, production) {
   const entry = book;
-  const voiceName = queued ? queued.from.voice : $("audioVoice").value;
+  const voiceName = production ? "" : queued ? queued.from.voice : $("audioVoice").value;
   const credentials = config;
   const completionSound = !queued && voiceName ? prepareCompletionSound() : undefined;
   const controller = new AbortController();
   generation = controller;
+  const statusId = production ? "productionAudioStatus" : "audioStatus";
+  if (production) {
+    activeProduction = entry;
+    set("productionGenerate", "取消生成");
+    set(statusId, "正在準備 " + production.part.title + "…");
+  }
   void updateAudioWakeLock();
   set("prepare", "取消生成");
   updateNextTrackPrompt();
   const progress = message => {
     if (entry !== book || controller.signal.aborted) return;
-    if (!queued) set("audioStatus", message);
+    if (!queued) set(statusId, message);
     else if (nextPlayback === queued) {
       queued.message = "下一段 · " + message;
       updateNextTrackPrompt();
@@ -1334,14 +1360,15 @@ async function generateAudio(start, minutes, queued) {
       voice = available.find(item => item.name === voiceName);
       if (!voice) throw new Error("目前無法使用這段音檔的 Google 聲音。");
     }
-    const prepared = await renderTrack(entry, start, minutes, controller.signal, progress, voice ? {
+    const prepared = await renderTrack(entry, start, minutes, controller.signal, progress, production?.voice || (voice ? {
       name: voice.name,
       batch: (texts, signal) => synthesizeCloudBatch(credentials, voice, texts, signal),
-    } : undefined);
+    } : undefined), production?.part.end);
     controller.signal.throwIfAborted();
     prepared.bookId = entry.id;
     prepared.id = crypto.randomUUID();
     prepared.createdAt = Date.now();
+    if (production) prepared.production = { title: production.part.title };
     if (entry === book) {
       tracks.set(prepared.id, prepared);
       const keepPlaying = !audio.paused;
@@ -1349,24 +1376,28 @@ async function generateAudio(start, minutes, queued) {
       if (queued) finishNextTrack(queued, prepared);
       else {
         if (!keepPlaying && track !== prepared) attachTrack(prepared);
-        set("audioStatus", "音檔已就緒，可開啟播放器。");
+        set(statusId, production ? production.part.title + " 已完成，可從「已生成的音檔」播放。" : "音檔已就緒，可開啟播放器。");
         completionSound?.(true);
       }
     }
     await storeRequest("audio", "put", prepared).catch(() => {
-      if (entry === book) set("audioStatus", "音檔可在這次工作階段播放。瀏覽器空間不足，無法保留快取。");
+      if (entry === book) set(statusId, "音檔可在這次工作階段播放。瀏覽器空間不足，無法保留快取。");
     });
     void syncAudio(entry);
   } catch (error) {
     completionSound?.(false);
     if (entry !== book) return;
-    if (!queued) set("audioStatus", controller.signal.aborted ? "已取消生成。" : "無法生成音檔。 " + error.message);
+    if (!queued) set(statusId, controller.signal.aborted ? "已取消生成。" : "無法生成音檔。 " + error.message);
     else if (nextPlayback === queued) {
       queued.failed = true;
       queued.message = controller.signal.aborted ? "已取消準備下一段。" : "下一段生成失敗，可再試一次。 " + error.message;
     }
   } finally {
     generation = undefined;
+    if (production) {
+      activeProduction = undefined;
+      set("productionGenerate", "生成所選 Part");
+    }
     void updateAudioWakeLock();
     set("prepare", "生成音檔");
     updateNextTrackPrompt();
@@ -1501,7 +1532,8 @@ audio.onended = () => {
     const next = track.next;
     remember(next, true);
     if (playQueuedTrack()) return;
-    set("audioStatus", nextPlayback?.from === track ? "" : "這段音檔已播完，可準備下一段。");
+    set("audioStatus", nextPlayback?.from === track ? "" : track.production
+      ? "這個 Part 已播完，可從「已生成的音檔」選擇其他 Part。" : "這段音檔已播完，可準備下一段。");
   } else {
     const final = trackPosition(track, audio.duration);
     remember(final, true);

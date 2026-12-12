@@ -83,7 +83,7 @@ function readPcm(wav) {
   throw new Error("語音服務傳回了無法使用的音訊。");
 }
 
-export async function renderTrack(book, start, minutes, signal, status, voice) {
+export async function renderTrack(book, start, minutes, signal, status, voice, end) {
   const tts = voice ? null : await getEngine(status);
   const language = book.language.split("-")[0];
   const options = SUPPORTED_LANGUAGES.has(language) ? { language } : {};
@@ -94,11 +94,13 @@ export async function renderTrack(book, start, minutes, signal, status, voice) {
   const parts = [];
   const cues = [];
   let seconds = 0;
-  while (section < book.sections.length && seconds < Math.min(MAX_SECONDS, minutes * 60)) {
+  const hasText = () => section < book.sections.length && (!end || section < end.section ||
+    (section === end.section && chunk < end.chunk));
+  while (hasText() && (end || seconds < Math.min(MAX_SECONDS, minutes * 60))) {
     signal.throwIfAborted();
     const batch = [];
     const batchSize = voice ? 4 : 1;
-    while (batch.length < batchSize && section < book.sections.length) {
+    while (batch.length < batchSize && hasText()) {
       const chunks = book.sections[section].chunks;
       batch.push({ section, chunk, text: chunks[chunk] });
       chunk++;
@@ -108,19 +110,23 @@ export async function renderTrack(book, start, minutes, signal, status, voice) {
       }
     }
     if (voice && !seconds) status("正在用 Google 聲音生成音檔…");
-    const wavs = voice ? await voice.batch(batch.map(cue => cue.text), signal)
+    const wavs = voice ? await voice.batch(batch.map(cue => cue.text), signal, batch)
       : [(await tts.synthesize(batch[0].text, options)).toWav()];
     signal.throwIfAborted();
     wavs.forEach((wav, index) => {
-      const { rate, pcm } = readPcm(wav);
-      sampleRate ??= rate;
-      if (sampleRate !== rate) throw new Error("語音服務傳回了不同取樣率的音訊。");
-      const gap = Math.round(rate * .16);
-      const count = pcm.byteLength / 2 + gap;
-      cues.push({ section: batch[index].section, chunk: batch[index].chunk, seconds, duration: count / rate });
-      parts.push(pcm, new Uint8Array(gap * 2));
-      sampleCount += count;
-      seconds = sampleCount / rate;
+      const startTime = seconds;
+      const utterances = Array.isArray(wav) ? wav : [wav];
+      for (const [line, utterance] of utterances.entries()) {
+        const { rate, pcm } = readPcm(utterance);
+        sampleRate ??= rate;
+        if (sampleRate !== rate) throw new Error("語音服務傳回了不同取樣率的音訊。");
+        const gap = Math.round(rate * (line === utterances.length - 1 ? .16 : .08));
+        sampleCount += pcm.byteLength / 2 + gap;
+        if (sampleCount > 0x7fffffe0) throw new Error("音檔太長，請增加分集數後重試。");
+        parts.push(pcm, new Uint8Array(gap * 2));
+        seconds = sampleCount / rate;
+      }
+      cues.push({ section: batch[index].section, chunk: batch[index].chunk, seconds: startTime, duration: seconds - startTime });
     });
     status("已生成 " + Math.floor(seconds / 60) + " 分 " + Math.floor(seconds % 60) + " 秒音訊");
     await new Promise(resolve => setTimeout(resolve, 0));

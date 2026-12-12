@@ -9,7 +9,7 @@
   <link rel="icon" type="image/png" sizes="64x64" href="./icons/brand-64.png">
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-180.png">
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="stylesheet" href="./style.css?v=2026.12.12.2">
+  <link rel="stylesheet" href="./style.css?v=2026.12.12.3">
   <script type="importmap">
     {"imports":{
       "piper-plus":"https://unpkg.com/piper-plus@0.9.1/src/index.js",
@@ -17,7 +17,7 @@
       "onnxruntime-web":"https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.min.mjs"
     }}
   </script>
-  <script type="module" src="./app.js?v=2026.12.12.2"></script>
+  <script type="module" src="./app.js?v=2026.12.12.3"></script>
 </head>
 <body data-view="shelf">
   <div class="shell">
@@ -81,6 +81,25 @@
           <h1 id="title" tabindex="-1"></h1>
           <p id="author" class="author"></p>
         </div>
+        <details id="productionOptions" class="settings-panel">
+          <summary>故事式有聲書</summary>
+          <p id="productionOverview"></p>
+          <details><summary>章節與估計長度</summary><ol id="productionChapters"></ol></details>
+          <div class="preferences">
+            <label>書籍類型 <select id="productionGenre"><option value="novel">小說</option><option value="reflection">心理勵志</option><option value="reference">工具書</option></select></label>
+            <button id="productionScan" class="soft" type="button" disabled>用 Gemini 分析全書</button>
+          </div>
+          <p id="productionStatus" role="status"></p>
+          <div id="productionCast" class="preferences" aria-label="角色與聲音"></div>
+          <div class="preferences">
+            <label>全書分成幾個 Part <input id="productionCount" type="number" min="1" step="1" inputmode="numeric"></label>
+            <label>要生成的 Part <select id="productionPart"></select></label>
+            <button id="productionGenerate" class="primary" type="button" disabled>生成所選 Part</button>
+          </div>
+          <p id="productionRange"></p>
+          <p>故事式生成使用 Gemini 語音，會將所選內文送到 Google，可能計費。請保持網頁開啟。</p>
+          <p id="productionAudioStatus" role="status"></p>
+        </details>
         <section class="book-audio" aria-labelledby="bookTracksHeading">
           <div class="book-audio-heading">
             <h2 id="bookTracksHeading" tabindex="-1">已生成的音檔</h2>
@@ -201,7 +220,7 @@
   <dialog id="dialog" aria-labelledby="syncHeading">
     <form id="syncForm">
       <h2 id="syncHeading">Google 試算表同步</h2>
-      <p>版本 <span id="releaseVersion">2026.12.12.2</span></p>
+      <p>版本 <span id="releaseVersion">2026.12.12.3</span></p>
       <p>在目前的瀏覽器或手機主畫面 App 填入同一組部署網址和同步密鑰，即可共用書架、音檔與播放進度。清空兩欄後儲存即可停用同步。</p>
       <label>Apps Script 部署網址 <input id="endpoint" type="url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" spellcheck="false"></label>
       <label>同步密鑰 <input id="secret" type="password" autocomplete="off"></label>

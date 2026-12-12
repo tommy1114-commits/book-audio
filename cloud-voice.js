@@ -39,3 +39,15 @@ export async function synthesizeCloudBatch(config, voice, texts, signal) {
   if (!Array.isArray(clips) || clips.length !== texts.length) throw new Error("Google 傳回的音檔數量不符。");
   return clips.map(encoded => Uint8Array.from(atob(encoded), char => char.charCodeAt(0)).buffer);
 }
+
+export function analyzeProductionBatch(config, genre, units, roles, scene, signal) {
+  return cloudRequest(config, { action: "productionAnalyze", genre, units, roles, scene },
+    AbortSignal.any([signal, AbortSignal.timeout(90000)]));
+}
+
+export async function synthesizeProductionBatch(config, language, genre, lines, signal) {
+  const clips = await cloudRequest(config, { action: "productionSpeak", genre, language: googleLanguage(language), lines },
+    AbortSignal.any([signal, AbortSignal.timeout(90000)]));
+  if (!Array.isArray(clips) || clips.length !== lines.length) throw new Error("Gemini 傳回的音檔數量不符。");
+  return clips.map(encoded => Uint8Array.from(atob(encoded), char => char.charCodeAt(0)).buffer);
+}
