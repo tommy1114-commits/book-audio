@@ -1,9 +1,10 @@
 import { readEpub } from "./epub.js";
-import { EPUB_SYNC_LIMIT, libraryRequest, encodeEpub, decodeEpub, uploadAudio, downloadAudio } from "./library-sync.js";
+import { AUDIO_UPLOAD_LIMIT, EPUB_SYNC_LIMIT, importedAudioType, libraryRequest, encodeEpub, decodeEpub, uploadAudio, downloadAudio } from "./library-sync.js?v=2026.12.12.4";
 import { readLocal, storeRequest } from "./storage.js?v=2026.12.12.3";
 import { renderTrack, trackPosition, trackTime, trackVersion } from "./audio.js?v=2026.12.12.3";
 import { fetchCloudVoices, synthesizeCloudBatch } from "./cloud-voice.js?v=2026.12.12.3";
-import { setupProduction } from "./production.js?v=2026.12.12.3";
+import { setupProduction } from "./production.js?v=2026.12.12.5";
+import { setupFalVoice } from "./fal-voice.js?v=2026.12.12.6";
 
 const $ = id => document.getElementById(id);
 const audio = $("audio");
@@ -135,6 +136,11 @@ $("featureAction").onclick = () => {
 $("miniOpen").onclick = $("generationPlayer").onclick = () => showView("player");
 $("playerRead").onclick = showReadingText;
 $("bookGenerate").onclick = $("playerGenerate").onclick = showGenerationOptions;
+$("bookFalVoice").onclick = () => {
+  $("falOptions").open = true;
+  $("falOptions").scrollIntoView({ block: "start" });
+  $("falVoice").focus({ preventScroll: true });
+};
 $("miniBack").onclick = () => $("trackBack").click();
 $("miniPlay").onclick = () => $("trackPlay").click();
 $("miniForward").onclick = () => $("trackForward").click();
@@ -344,9 +350,10 @@ function chapterDisplayTitle(entry, index) {
 
 function describeTrackRange(entry, prepared) {
   const first = prepared.cues[0];
-  const last = prepared.cues.at(-1);
+  const last = prepared.falAudio?.last || prepared.cues.at(-1);
   const paragraph = cue => "第 " + (cue.chunk + 1) + " 段";
   const title = chapterDisplayTitle(entry, first.section);
+  if (prepared.importedAudio && !prepared.falAudio) return title;
   const start = title + " · " + paragraph(first);
   if (first === last) return start;
   if (first.section === last.section) return start + " ～ " + paragraph(last);
@@ -357,7 +364,7 @@ function updateFeatureTrack() {
   $("featureTrack").hidden = !track;
   if (!track) return;
   const first = track.cues[0];
-  set("featureTrackName", chapterDisplayTitle(book, first.section) + "音檔");
+  set("featureTrackName", track.importedAudio?.name || chapterDisplayTitle(book, first.section) + "音檔");
   set("featureTrackRange", describeTrackRange(book, track));
   set("featureTrackDate", formatTrackDate(track.createdAt) || "未記錄");
   set("featureTrackDuration", timeLabel(trackLengthSeconds(track)));
@@ -367,7 +374,8 @@ function describeTrack(prepared) {
   const range = describeTrackRange(book, prepared);
   const seconds = Math.floor(trackLengthSeconds(prepared));
   const duration = Math.floor(seconds / 60) + " 分 " + (seconds % 60) + " 秒";
-  const voice = prepared.voice ? "Google · " + prepared.voice : "裝置語音";
+  const voice = prepared.falAudio ? "fal · " + prepared.falAudio.voice : prepared.importedAudio
+    ? prepared.importedAudio.name : prepared.voice ? "Google · " + prepared.voice : "裝置語音";
   const date = formatTrackDate(prepared.createdAt);
   return [range, duration, voice, date].filter(Boolean).join(" · ");
 }
@@ -528,7 +536,7 @@ function renderBookTracks(available) {
     const info = document.createElement("span");
     info.className = "book-track-info";
     const title = document.createElement("strong");
-    title.textContent = prepared.production?.title || chapterDisplayTitle(book, prepared.cues[0].section) + "音檔";
+    title.textContent = prepared.importedAudio?.name || prepared.production?.title || chapterDisplayTitle(book, prepared.cues[0].section) + "音檔";
     const range = document.createElement("span");
     range.textContent = describeTrackRange(book, prepared);
     const details = document.createElement("span");
@@ -573,7 +581,7 @@ function showTracks() {
   $("savedTracks").replaceChildren(...available.map(prepared => {
     const first = prepared.cues[0];
     const duration = timeLabel(trackLengthSeconds(prepared));
-    const primary = (prepared.production?.title ? prepared.production.title + " · " : "") + "第 " + (first.section + 1) + " 章 · 第 " + (first.chunk + 1) + " 段起 · " + duration;
+    const primary = prepared.importedAudio ? prepared.importedAudio.name + " · " + duration : (prepared.production?.title ? prepared.production.title + " · " : "") + "第 " + (first.section + 1) + " 章 · 第 " + (first.chunk + 1) + " 段起 · " + duration;
     const date = formatTrackDate(prepared.createdAt);
     return new Option(date ? primary + " · " + date : primary, prepared.id);
   }));
@@ -586,6 +594,78 @@ function showTracks() {
 }
 
 $("savedTracks").onchange = () => attachTrack(tracks.get($("savedTracks").value));
+
+const audioImportDialog = $("audioImportDialog");
+$("bookImportAudio").onclick = () => {
+  if (!book) return;
+  $("audioImportChapter").replaceChildren(...book.sections.map((_, index) =>
+    new Option(chapterDisplayTitle(book, index), index)));
+  $("audioImportChapter").value = position.section;
+  $("audioImportFile").value = "";
+  set("audioImportStatus", "");
+  audioImportDialog.showModal();
+};
+$("audioImportCancel").onclick = () => audioImportDialog.close();
+audioImportDialog.addEventListener("cancel", event => {
+  if ($("audioImportSave").disabled) event.preventDefault();
+});
+
+function measureImportedAudio(blob) {
+  return new Promise((resolve, reject) => {
+    const probe = new Audio();
+    const url = URL.createObjectURL(blob);
+    const finish = () => {
+      clearTimeout(timer);
+      const duration = probe.duration;
+      probe.onloadedmetadata = probe.onerror = null;
+      probe.removeAttribute("src");
+      probe.load();
+      URL.revokeObjectURL(url);
+      if (Number.isFinite(duration) && duration > 0) resolve(duration);
+      else reject(new Error("這個瀏覽器無法讀取音檔。請試用 MP3 或 WAV。"));
+    };
+    const timer = setTimeout(finish, 20000);
+    probe.onloadedmetadata = probe.onerror = finish;
+    probe.preload = "metadata";
+    probe.src = url;
+  });
+}
+
+$("audioImportForm").onsubmit = async event => {
+  event.preventDefault();
+  if ($("audioImportSave").disabled) return;
+  const entry = book;
+  const section = Number($("audioImportChapter").value);
+  const [file] = $("audioImportFile").files;
+  if (!file || !entry?.sections[section]?.chunks[0]) return;
+  const type = importedAudioType(file.name);
+  if (!type || !file.size || file.size > AUDIO_UPLOAD_LIMIT) {
+    set("audioImportStatus", "請選擇瀏覽器支援且小於 512 MB 的音檔。");
+    return;
+  }
+  $("audioImportSave").disabled = $("audioImportCancel").disabled = true;
+  set("audioImportStatus", "正在讀取音檔…");
+  try {
+    const blob = file.slice(0, file.size, type);
+    const duration = await measureImportedAudio(blob);
+    const prepared = { id: crypto.randomUUID(), bookId: entry.id, version: trackVersion(), blob,
+      createdAt: Date.now(), importedAudio: { name: file.name },
+      cues: [{ section, chunk: 0, seconds: 0, duration }],
+      next: { section, chunk: 0, fraction: 0 } };
+    await storeRequest("audio", "put", prepared);
+    audioImportDialog.close();
+    if (book === entry) {
+      tracks.set(prepared.id, prepared);
+      showTracks();
+      set("audioManagementStatus", "音檔已加入這本書。");
+      void syncAudio(entry);
+    }
+  } catch (error) {
+    set("audioImportStatus", "無法加入音檔。 " + error.message);
+  } finally {
+    $("audioImportSave").disabled = $("audioImportCancel").disabled = false;
+  }
+};
 
 async function forgetTracks(entry, ids) {
   for (const id of ids) await storeRequest("audio", "delete", id);
@@ -661,6 +741,7 @@ async function openBook(entry) {
   readingCachedTracks = true;
   showTracks();
   position = validPosition(entry, positions[entry.id]) ? positions[entry.id] : newPosition();
+  openFalBook(entry);
   localStorage.setItem("selected", entry.id);
   $("empty").hidden = true;
   $("bookFeature").hidden = false;
@@ -701,6 +782,10 @@ async function openBook(entry) {
 
 function jump(next, fromText = false) {
   if (!next) return;
+  if (fromText && track?.importedAudio && !audio.paused && !audio.ended) {
+    remember(next, true);
+    return;
+  }
   if (fromText && track && !audio.paused && !audio.ended) {
     const seconds = trackTime(track, next);
     if (seconds === null) {
@@ -720,7 +805,7 @@ function jump(next, fromText = false) {
 }
 
 function saveAudio(force = false) {
-  if (!track || !audioActive || audio.ended) return;
+  if (!track || track.importedAudio || !audioActive || audio.ended) return;
   if (!force && Math.abs(audio.currentTime - lastSavedSecond) < 3) return;
   lastSavedSecond = audio.currentTime;
   remember(trackPosition(track, audio.currentTime), force);
@@ -819,6 +904,7 @@ function validCloudClip(entry, item) {
   return typeof item?.id === "string" && /^[a-f0-9-]{36}$/.test(item.id) &&
     Number.isInteger(item.parts) && item.parts > 0 && item.parts <= 64 &&
     item.metadata?.version === trackVersion() &&
+    (!item.metadata.importedAudio || Boolean(importedAudioType(item.metadata.importedAudio.name))) &&
     Array.isArray(item.metadata.cues) && item.metadata.cues.length > 0 &&
     item.metadata.cues.every(cue => Number.isInteger(cue?.section) && Number.isInteger(cue.chunk) &&
       entry.sections[cue.section]?.chunks[cue.chunk] &&
@@ -1210,6 +1296,7 @@ function prepareCompletionSound() {
 function newestAudioTrack() {
   let newest;
   for (const candidate of tracks.values()) {
+    if (candidate.importedAudio) continue;
     if (!newest || (candidate.createdAt || 0) >= (newest.createdAt || 0)) newest = candidate;
   }
   return newest;
@@ -1219,7 +1306,7 @@ function updateNextTrackPrompt() {
   const newest = newestAudioTrack();
   const queued = nextPlayback && (nextPlayback.from === newest || nextPlayback.prepared === newest)
     ? nextPlayback : undefined;
-  const hasNext = Boolean(newest && !newest.production && book.sections[newest.next.section]?.chunks[newest.next.chunk]);
+  const hasNext = Boolean(newest && !track?.importedAudio && !newest.production && book.sections[newest.next.section]?.chunks[newest.next.chunk]);
   const canOffer = hasNext && dismissedNextTrack !== newest;
   const preparing = Boolean(queued && !queued.failed);
   $("nextTrackPrompt").hidden = !canOffer && !preparing;
@@ -1268,7 +1355,7 @@ $("dismissNextTrack").onclick = () => {
 
 function confirmNextTrack() {
   const from = newestAudioTrack();
-  if (!from || from.production || generation) return;
+  if (!from || from.production || track?.importedAudio || generation) return;
   const start = { ...from.next };
   confirmAudioStart(book, start, 10, () => {
     if (newestAudioTrack() !== from) {
@@ -1292,7 +1379,7 @@ $("queueNextTrack").onclick = confirmNextTrack;
 function finishNextTrack(queued, prepared) {
   if (nextPlayback !== queued) return;
   queued.prepared = prepared;
-  queued.message = "下一段已就緒，可在「已生成的音檔」開啟。";
+  queued.message = "下一段已就緒，可在「書籍音檔」開啟。";
   updateNextTrackPrompt();
   if (audio.ended) playQueuedTrack();
 }
@@ -1376,7 +1463,7 @@ async function generateAudio(start, minutes, queued, production) {
       if (queued) finishNextTrack(queued, prepared);
       else {
         if (!keepPlaying && track !== prepared) attachTrack(prepared);
-        set(statusId, production ? production.part.title + " 已完成，可從「已生成的音檔」播放。" : "音檔已就緒，可開啟播放器。");
+        set(statusId, production ? production.part.title + " 已完成，可從「書籍音檔」播放。" : "音檔已就緒，可開啟播放器。");
         completionSound?.(true);
       }
     }
@@ -1528,19 +1615,31 @@ audio.onended = () => {
   saveAudioPreference("trackProgress:" + track.id, 0);
   publishTrackPosition(0, true);
   audioActive = false;
+  if (track.importedAudio) {
+    set("trackStatus", "這個音檔已播完。");
+    return;
+  }
   if (track.next.section < book.sections.length) {
     const next = track.next;
     remember(next, true);
     if (playQueuedTrack()) return;
     set("audioStatus", nextPlayback?.from === track ? "" : track.production
-      ? "這個 Part 已播完，可從「已生成的音檔」選擇其他 Part。" : "這段音檔已播完，可準備下一段。");
+      ? "這個 Part 已播完，可從「書籍音檔」選擇其他 Part。" : "這段音檔已播完，可準備下一段。");
   } else {
     const final = trackPosition(track, audio.duration);
     remember(final, true);
     set("audioStatus", "已播完這本書。");
   }
 };
-audio.onerror = () => { if (track) set("trackStatus", "瀏覽器無法開啟這段音檔，請重新生成。"); };
+audio.onerror = () => { if (track) set("trackStatus", track.importedAudio
+  ? "瀏覽器無法播放這個音檔。請試用 MP3 或 WAV。" : "瀏覽器無法開啟這段音檔，請重新生成。"); };
+
+const openFalBook = setupFalVoice(() => config, () => position, chapterDisplayTitle, async (entry, clip) => {
+  if (book !== entry) return;
+  if (!validCloudClip(entry, clip)) throw new Error("音檔已存到 Drive，但書籍段落無法對應。");
+  await syncAudio(entry);
+  if (book === entry && !tracks.has(clip.id)) throw new Error("音檔已存到 Drive，可稍後繼續同步。");
+});
 
 function showSyncSettings() {
   $("endpoint").value = config.endpoint || "";

@@ -236,11 +236,13 @@ progress::-moz-progress-bar { background: var(--plum); border-radius: 999px; }
 }
 .book-audio-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: .45rem .8rem;
 }
+.book-audio-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 .book-audio-heading h2 { font-size: clamp(1.2rem, 3vw, 1.5rem); }
 .book-tracks {
   list-style: none;
@@ -502,4 +504,5 @@ dialog input { inline-size: 100%; }
   .track-actions { gap: .4rem; }
   .mini-info { grid-template-columns: 2.5rem minmax(0, 1fr); }
 }
+
 

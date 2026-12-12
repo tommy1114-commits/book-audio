@@ -4,6 +4,8 @@ import { analyzeProductionBatch, synthesizeProductionBatch } from "./cloud-voice
 const $ = id => document.getElementById(id);
 const VOICES = ["Charon", "Kore", "Puck", "Aoede", "Fenrir", "Leda", "Orus", "Zephyr"];
 const GENRES = ["novel", "reflection", "reference"];
+const SCAN_SCOPES = { first: "第一個 Part", quarter: "前四分之一", half: "前半本", full: "全書" };
+const SCAN_BATCH = 36;
 const ROLES = { maleLead: "男主角", femaleLead: "女主角", supporting: "配角" };
 const QUOTES = { "「": "」", "『": "』", "“": "”", '"': '"' };
 const NARRATOR = { id: "narrator", name: "旁白", voice: "Charon" };
@@ -94,8 +96,16 @@ function duration(minutes) {
   return rounded < 60 ? rounded + " 分鐘" : Math.floor(rounded / 60) + " 小時" + (remainder ? " " + remainder + " 分鐘" : "");
 }
 
+export function analysisLimit(outline, scope, parts) {
+  if (!outline.paragraphs.length) return 0;
+  if (scope === "full") return outline.units.length;
+  const first = scope === "first" ? parts?.[0] :
+    planParts(outline, Math.min(outline.paragraphs.length, scope === "half" ? 2 : 4))[0];
+  return first ? outline.paragraphs[first.after - 1].to : 0;
+}
+
 function freshPlan(id) {
-  return { id, genre: "novel", count: null, casts: [{ ...NARRATOR }], labels: [], scene: "" };
+  return { id, genre: "novel", count: null, scope: "quarter", casts: [{ ...NARRATOR }], labels: [], scene: "" };
 }
 
 function defaultVoice(role, casts) {
@@ -148,14 +158,17 @@ export function setupProduction(getConfig, generate, cancel) {
     }));
     if (parts[selected]) select.selectedIndex = selected;
     showPartRange();
+    showScanPlan();
   }
 
   function showPartRange() {
     const part = parts?.[$("productionPart").selectedIndex];
-    $("productionGenerate").disabled = !part || Boolean(job) || state.labels.length !== outline.units.length;
+    const ready = part && outline.paragraphs[part.after - 1].to <= state.labels.length;
+    $("productionGenerate").disabled = !ready || Boolean(job);
     $("productionRange").textContent = part
       ? "第 " + (part.start.section + 1) + " 章第 " + (part.start.chunk + 1) + " 段 ～ 第 " +
-        (part.last.section + 1) + " 章第 " + (part.last.chunk + 1) + " 段" : "";
+        (part.last.section + 1) + " 章第 " + (part.last.chunk + 1) + " 段" +
+        (ready ? "" : "。完成這個 Part 的分析後即可生成。") : "";
   }
 
   function showCast() {
@@ -172,20 +185,44 @@ export function setupProduction(getConfig, generate, cancel) {
     }));
   }
 
+  function showScanPlan() {
+    const target = analysisLimit(outline, state.scope, parts);
+    const pending = Math.max(0, target - state.labels.length);
+    const batches = Math.ceil(pending / SCAN_BATCH);
+    const count = parts.filter(part => outline.paragraphs[part.after - 1].to <= state.labels.length).length;
+    const seconds = state.analysisBatchMs > 0 ? state.analysisBatchMs / 1000 * batches : 0;
+    const format = seconds => seconds < 60 ? Math.max(1, Math.ceil(seconds)) + " 秒" : duration(Math.ceil(seconds / 60));
+    const eta = !batches ? "選定範圍已完成" : seconds
+      ? "預估剩餘約 " + format(seconds) + "（依實際速度更新）"
+      : "預估剩餘 " + format(batches * 8) + " ～ " + format(batches * 25) + "（第一批完成後會更新）";
+    $("productionScanEstimate").textContent = eta + " · 這次範圍 " + target.toLocaleString("zh-TW") +
+      " 個朗讀段落 · 已可生成 " + count + " / " + parts.length + " 個 Part";
+    $("productionScan").disabled = !job && !pending;
+    $("productionRescan").hidden = Boolean(job) || !target || Boolean(pending);
+    return target;
+  }
+
   function refresh() {
-    $("productionGenre").disabled = Boolean(job);
-    $("productionCount").disabled = !state;
-    $("productionScan").textContent = job ? "停止分析" : state.labels.length === outline.units.length
-      ? "重新分析全書" : state.labels.length ? "繼續分析" : "用 Gemini 分析全書";
+    $("productionGenre").disabled = $("productionScope").disabled = $("productionCount").disabled = Boolean(job);
+    $("productionScan").textContent = job ? "停止分析" : state.labels.length ? "繼續分析" : "開始分析";
+    showScanPlan();
     showCast();
     showPartRange();
   }
 
   $("productionGenre").onchange = () => {
     if (!state || job) return;
-    const count = state.count;
-    state = { ...freshPlan(book.id), genre: $("productionGenre").value, count };
+    const { count, scope, analysisBatchMs } = state;
+    state = { ...freshPlan(book.id), genre: $("productionGenre").value, count, scope, analysisBatchMs };
     $("productionStatus").textContent = "已變更類型，可開始分析。";
+    refresh();
+    void save();
+  };
+
+  $("productionScope").onchange = () => {
+    if (!state || job || !Object.hasOwn(SCAN_SCOPES, $("productionScope").value)) return;
+    state.scope = $("productionScope").value;
+    $("productionStatus").textContent = "";
     refresh();
     void save();
   };
@@ -201,34 +238,51 @@ export function setupProduction(getConfig, generate, cancel) {
   $("productionCount").onchange = () => { if (state) $("productionCount").value = state.count; };
   $("productionPart").onchange = showPartRange;
 
-  $("productionScan").onclick = async () => {
-    if (!state) return;
-    if (job) { job.abort(); return; }
+  $("productionScan").onclick = () => job ? job.abort() : runAnalysis(false);
+  $("productionRescan").onclick = () => runAnalysis(true);
+
+  async function runAnalysis(restart) {
+    if (!state || job) return;
+    const target = analysisLimit(outline, state.scope, parts);
+    if (!target || (!restart && state.labels.length >= target)) return;
     const config = getConfig();
     if (!config.endpoint) {
       $("productionStatus").textContent = "請先設定 Apps Script 同步並啟用 Vertex AI。";
       return;
     }
-    if (!window.confirm("Gemini 會分批接收這本書的完整內文，用來判讀語氣與角色。Google Cloud 可能計費。要開始嗎？")) return;
-    if (state.labels.length === outline.units.length) state = { ...freshPlan(book.id), genre: state.genre, count: state.count };
+    const repeat = restart ? "重新分析會替換這本書之前的分析結果。" : "";
+    if (!window.confirm(repeat + "將分批把「" + SCAN_SCOPES[state.scope] +
+        "」尚未分析的段落送給 Gemini 判讀語氣與角色，可能計費。要開始嗎？")) return;
+    if (restart) {
+      const { genre, count, scope, analysisBatchMs } = state;
+      state = { ...freshPlan(book.id), genre, count, scope, analysisBatchMs };
+    }
     const current = state;
     const content = outline.units;
     const controller = new AbortController();
     job = controller;
+    $("productionStatus").textContent = "正在送出第一批分析請求…";
     refresh();
     try {
-      while (current.labels.length < content.length) {
+      while (current.labels.length < target) {
         const offset = current.labels.length;
-        const batch = content.slice(offset, offset + 36);
+        const batch = content.slice(offset, Math.min(offset + SCAN_BATCH, target));
+        const started = performance.now();
         const result = await analyzeProductionBatch(config, current.genre, batch,
           current.casts.filter(cast => cast.kind).map(({ id, name, kind }) => ({ id, name, kind })),
           current.scene, controller.signal);
         controller.signal.throwIfAborted();
         applyAnalysis(current, result, batch.length);
-        if (state === current) $("productionStatus").textContent = "已分析 " + current.labels.length + " / " + content.length + " 個朗讀段落";
-        if (offset % 360 === 0) await save(current);
+        const elapsed = performance.now() - started;
+        current.analysisBatchMs = current.analysisBatchMs > 0 ? current.analysisBatchMs * .72 + elapsed * .28 : elapsed;
+        if (state === current) {
+          $("productionStatus").textContent = "已分析 " + current.labels.length + " / " + target + " 個朗讀段落";
+          showScanPlan();
+        }
+        if (!offset || Math.floor(offset / 360) !== Math.floor(current.labels.length / 360)) await save(current);
       }
-      if (state === current) $("productionStatus").textContent = "分析完成。確認角色聲音後，可選擇要生成的 Part。";
+      if (state === current) $("productionStatus").textContent = "「" + SCAN_SCOPES[current.scope] +
+        "」分析完成。可以生成已涵蓋的 Part。";
     } catch (error) {
       if (state === current) $("productionStatus").textContent = controller.signal.aborted
         ? "已暫停分析。可從上次進度繼續。" : "分析暫停，可續跑。 " + error.message;
@@ -239,13 +293,13 @@ export function setupProduction(getConfig, generate, cancel) {
         refresh();
       }
     }
-  };
+  }
 
   $("productionGenerate").onclick = () => {
     if (cancel()) return;
     const config = getConfig();
     const part = parts?.[$("productionPart").selectedIndex];
-    if (!part || !state || state.labels.length !== outline.units.length) return;
+    if (!part || !state || outline.paragraphs[part.after - 1].to > state.labels.length) return;
     if (!config.endpoint) {
       $("productionStatus").textContent = "請先設定 Apps Script 同步並啟用 Gemini 語音合成。";
       return;
@@ -287,8 +341,9 @@ export function setupProduction(getConfig, generate, cancel) {
     outline = productionOutline(entry);
     parts = [];
     $("productionScan").disabled = true;
-    $("productionGenre").disabled = true;
-    $("productionCount").disabled = true;
+    $("productionGenre").disabled = $("productionScope").disabled = $("productionCount").disabled = true;
+    $("productionRescan").hidden = true;
+    $("productionScanEstimate").textContent = "";
     $("productionGenerate").disabled = true;
     $("productionStatus").textContent = "";
     $("productionAudioStatus").textContent = "";
@@ -305,7 +360,9 @@ export function setupProduction(getConfig, generate, cancel) {
     state = snapshot && GENRES.includes(snapshot.genre) && snapshot.labels?.length <= outline.units.length
       ? snapshot : freshPlan(entry.id);
     if (!Number.isInteger(state.count) || state.count < 1 || state.count > outline.paragraphs.length) state.count = recommended;
+    if (!Object.hasOwn(SCAN_SCOPES, state.scope)) state.scope = "full";
     $("productionGenre").value = state.genre;
+    $("productionScope").value = state.scope;
     $("productionCount").value = state.count;
     $("productionCount").max = outline.paragraphs.length;
     $("productionScan").disabled = !outline.units.length;

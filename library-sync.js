@@ -36,6 +36,16 @@ export function decodeEpub(id, content) {
 }
 
 const AUDIO_PART_SIZE = 8 * 1024 * 1024;
+export const AUDIO_UPLOAD_LIMIT = AUDIO_PART_SIZE * 64;
+const IMPORT_AUDIO_TYPES = {
+  mp3: "audio/mpeg", wav: "audio/wav", m4a: "audio/mp4", aac: "audio/aac",
+  ogg: "audio/ogg", opus: "audio/ogg", flac: "audio/flac", webm: "audio/webm",
+};
+
+export function importedAudioType(name) {
+  const extension = typeof name === "string" && /\.([a-z0-9]+)$/i.exec(name)?.[1].toLowerCase();
+  return Object.hasOwn(IMPORT_AUDIO_TYPES, extension) ? IMPORT_AUDIO_TYPES[extension] : undefined;
+}
 
 export async function uploadAudio(config, { blob, id, bookId, ...metadata }) {
   const parts = Math.ceil(blob.size / AUDIO_PART_SIZE);
@@ -54,5 +64,6 @@ export async function downloadAudio(config, bookId, { id, parts, metadata }) {
     const { content } = await libraryRequest(config, "audioGet", { bookId, id, index });
     chunks.push(decodeEpub(id, content));
   }
-  return { ...metadata, bookId, id, blob: new Blob(chunks, { type: "audio/wav" }) };
+  const type = metadata.importedAudio ? importedAudioType(metadata.importedAudio.name) : undefined;
+  return { ...metadata, bookId, id, blob: new Blob(chunks, { type: type || "audio/wav" }) };
 }
