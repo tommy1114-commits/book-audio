@@ -17,7 +17,7 @@
       "onnxruntime-web":"https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.min.mjs"
     }}
   </script>
-  <script type="module" src="./app.js?v=2026.12.12.6"></script>
+  <script type="module" src="./app.js?v=2026.12.13.1"></script>
 </head>
 <body data-view="shelf">
   <div class="shell">
@@ -113,7 +113,6 @@
             <h2 id="bookTracksHeading" tabindex="-1">書籍音檔</h2>
             <div class="book-audio-actions">
               <button id="bookImportAudio" class="soft" type="button">上傳音檔</button>
-              <button id="bookFalVoice" class="soft" type="button">fal 語音</button>
               <button id="bookGenerate" class="mint" type="button">生成音檔</button>
             </div>
           </div>
@@ -121,30 +120,6 @@
           <p id="bookSwipeHelp" class="book-swipe-help" hidden>左滑音檔可顯示刪除<span class="visually-hidden">。也可以用鍵盤左方向鍵顯示刪除，按 Escape 收起</span>。</p>
           <ul id="bookTracks" class="book-tracks" aria-describedby="bookSwipeHelp"></ul>
         </section>
-        <details id="falOptions" class="settings-panel">
-          <summary>fal 語音生成</summary>
-          <div class="preferences">
-            <label>聲音 <select id="falVoice"><option value="Adam">Adam（試聽聲線）</option><option value="Aria">Aria</option></select></label>
-            <label>選擇方式 <select id="falMode"><option value="duration">按預計長度</option><option value="passage">指定起訖段落</option></select></label>
-            <label id="falMinutesLabel">預計長度 <select id="falMinutes"><option value="1">約 1 分鐘</option><option value="5">約 5 分鐘</option><option value="10" selected>約 10 分鐘</option><option value="15">約 15 分鐘</option><option value="30">約 30 分鐘</option><option value="60">約 60 分鐘</option></select></label>
-          </div>
-          <div class="preferences">
-            <label>起始章節 <select id="falStartChapter"></select></label>
-            <label>起始段落 <select id="falStartParagraph"></select></label>
-            <button id="falUsePosition" class="soft" type="button">使用目前閱讀位置</button>
-          </div>
-          <div class="preferences" id="falEndFields" hidden>
-            <label>結束章節 <select id="falEndChapter"></select></label>
-            <label>結束段落 <select id="falEndParagraph"></select></label>
-          </div>
-          <p id="falSummary"></p>
-          <div class="preferences">
-            <button id="falPrepare" class="primary" type="button" disabled>確認並生成</button>
-            <button id="falForget" class="soft" type="button" hidden>清除排程</button>
-            <a id="falDriveFile" target="_blank" rel="noopener noreferrer" hidden>開啟最近完成的 Drive MP3</a>
-          </div>
-          <p id="falStatus" role="status"></p>
-        </details>
         <article class="reading-page" aria-labelledby="readingChapter">
           <h2 id="readingChapter" tabindex="-1"></h2>
           <div class="reading-tools">
@@ -241,21 +216,6 @@
     </div>
   </div>
 
-  <dialog id="falDialog" aria-labelledby="falHeading">
-    <form id="falConfirmForm">
-      <h2 id="falHeading">確認 fal 語音範圍</h2>
-      <p id="falConfirmRange"></p>
-      <p>開頭內文</p>
-      <blockquote id="falStartText"></blockquote>
-      <p>結尾內文</p>
-      <blockquote id="falEndText"></blockquote>
-      <p>確認後會把所選段落送到 fal 語音合成，可能計費。完成的 MP3 會存到 Google Drive。</p>
-      <div class="dialog-actions">
-        <button id="falCancelConfirm" class="soft" type="button" autofocus>取消</button>
-        <button class="primary" type="submit">開始生成</button>
-      </div>
-    </form>
-  </dialog>
   <dialog id="audioImportDialog" aria-labelledby="audioImportHeading">
     <form id="audioImportForm">
       <h2 id="audioImportHeading">上傳到這本書</h2>
@@ -284,7 +244,7 @@
   <dialog id="dialog" aria-labelledby="syncHeading">
     <form id="syncForm">
       <h2 id="syncHeading">Google 試算表同步</h2>
-      <p>版本 <span id="releaseVersion">2026.12.12.6</span></p>
+      <p>版本 <span id="releaseVersion">2026.12.13.1</span></p>
       <p>在目前的瀏覽器或手機主畫面 App 填入同一組部署網址和同步密鑰，即可共用書架、音檔與播放進度。清空兩欄後儲存即可停用同步。</p>
       <label>Apps Script 部署網址 <input id="endpoint" type="url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" spellcheck="false"></label>
       <label>同步密鑰 <input id="secret" type="password" autocomplete="off"></label>

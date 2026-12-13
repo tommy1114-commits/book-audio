@@ -3,8 +3,7 @@ import { AUDIO_UPLOAD_LIMIT, EPUB_SYNC_LIMIT, importedAudioType, libraryRequest,
 import { readLocal, storeRequest } from "./storage.js?v=2026.12.12.3";
 import { renderTrack, trackPosition, trackTime, trackVersion } from "./audio.js?v=2026.12.12.3";
 import { fetchCloudVoices, synthesizeCloudBatch } from "./cloud-voice.js?v=2026.12.12.3";
-import { setupProduction } from "./production.js?v=2026.12.12.5";
-import { setupFalVoice } from "./fal-voice.js?v=2026.12.12.6";
+import { setupProduction } from "./production.js?v=2026.12.13.1";
 
 const $ = id => document.getElementById(id);
 const audio = $("audio");
@@ -136,11 +135,6 @@ $("featureAction").onclick = () => {
 $("miniOpen").onclick = $("generationPlayer").onclick = () => showView("player");
 $("playerRead").onclick = showReadingText;
 $("bookGenerate").onclick = $("playerGenerate").onclick = showGenerationOptions;
-$("bookFalVoice").onclick = () => {
-  $("falOptions").open = true;
-  $("falOptions").scrollIntoView({ block: "start" });
-  $("falVoice").focus({ preventScroll: true });
-};
 $("miniBack").onclick = () => $("trackBack").click();
 $("miniPlay").onclick = () => $("trackPlay").click();
 $("miniForward").onclick = () => $("trackForward").click();
@@ -350,10 +344,10 @@ function chapterDisplayTitle(entry, index) {
 
 function describeTrackRange(entry, prepared) {
   const first = prepared.cues[0];
-  const last = prepared.falAudio?.last || prepared.cues.at(-1);
+  const last = prepared.cues.at(-1);
   const paragraph = cue => "第 " + (cue.chunk + 1) + " 段";
   const title = chapterDisplayTitle(entry, first.section);
-  if (prepared.importedAudio && !prepared.falAudio) return title;
+  if (prepared.importedAudio) return title;
   const start = title + " · " + paragraph(first);
   if (first === last) return start;
   if (first.section === last.section) return start + " ～ " + paragraph(last);
@@ -374,7 +368,7 @@ function describeTrack(prepared) {
   const range = describeTrackRange(book, prepared);
   const seconds = Math.floor(trackLengthSeconds(prepared));
   const duration = Math.floor(seconds / 60) + " 分 " + (seconds % 60) + " 秒";
-  const voice = prepared.falAudio ? "fal · " + prepared.falAudio.voice : prepared.importedAudio
+  const voice = prepared.importedAudio
     ? prepared.importedAudio.name : prepared.voice ? "Google · " + prepared.voice : "裝置語音";
   const date = formatTrackDate(prepared.createdAt);
   return [range, duration, voice, date].filter(Boolean).join(" · ");
@@ -741,7 +735,6 @@ async function openBook(entry) {
   readingCachedTracks = true;
   showTracks();
   position = validPosition(entry, positions[entry.id]) ? positions[entry.id] : newPosition();
-  openFalBook(entry);
   localStorage.setItem("selected", entry.id);
   $("empty").hidden = true;
   $("bookFeature").hidden = false;
@@ -1186,7 +1179,7 @@ $("loadCloudVoices").onclick = async () => {
     cloudVoices = available;
     const gender = { FEMALE: "女聲", MALE: "男聲", NEUTRAL: "中性" };
     $("audioVoice").replaceChildren(new Option("裝置語音", ""), ...available.map(voice =>
-      new Option([voice.name, gender[voice.gender]].filter(Boolean).join(" · "), voice.name)));
+      new Option([voice.model ? "Gemini · " + voice.name : voice.name, gender[voice.gender]].filter(Boolean).join(" · "), voice.name)));
     if (available.some(voice => voice.name === selected)) $("audioVoice").value = selected;
     clearVoicePreview();
     set("cloudStatus", available.length
@@ -1633,13 +1626,6 @@ audio.onended = () => {
 };
 audio.onerror = () => { if (track) set("trackStatus", track.importedAudio
   ? "瀏覽器無法播放這個音檔。請試用 MP3 或 WAV。" : "瀏覽器無法開啟這段音檔，請重新生成。"); };
-
-const openFalBook = setupFalVoice(() => config, () => position, chapterDisplayTitle, async (entry, clip) => {
-  if (book !== entry) return;
-  if (!validCloudClip(entry, clip)) throw new Error("音檔已存到 Drive，但書籍段落無法對應。");
-  await syncAudio(entry);
-  if (book === entry && !tracks.has(clip.id)) throw new Error("音檔已存到 Drive，可稍後繼續同步。");
-});
 
 function showSyncSettings() {
   $("endpoint").value = config.endpoint || "";

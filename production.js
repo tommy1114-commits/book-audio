@@ -2,7 +2,12 @@ import { storeRequest } from "./storage.js?v=2026.12.12.3";
 import { analyzeProductionBatch, synthesizeProductionBatch } from "./cloud-voice.js?v=2026.12.12.3";
 
 const $ = id => document.getElementById(id);
-const VOICES = ["Charon", "Kore", "Puck", "Aoede", "Fenrir", "Leda", "Orus", "Zephyr"];
+const VOICES = [
+  "Charon", "Kore", "Puck", "Aoede", "Fenrir", "Leda", "Orus", "Zephyr",
+  "Achernar", "Achird", "Algenib", "Algieba", "Alnilam", "Autonoe", "Callirrhoe", "Despina",
+  "Enceladus", "Erinome", "Gacrux", "Iapetus", "Laomedeia", "Pulcherrima", "Rasalgethi",
+  "Sadachbia", "Sadaltager", "Schedar", "Sulafat", "Umbriel", "Vindemiatrix", "Zubenelgenubi",
+];
 const GENRES = ["novel", "reflection", "reference"];
 const SCAN_SCOPES = { first: "第一個 Part", quarter: "前四分之一", half: "前半本", full: "全書" };
 const SCAN_BATCH = 36;
